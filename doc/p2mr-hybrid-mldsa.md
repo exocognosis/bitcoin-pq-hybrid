@@ -1,3 +1,25 @@
 # Hybrid ML-DSA P2MR fork — working notes
 
 Base: Bitcoin Core v32.1 (f0de87f04). Baseline: 374/374 ctest passing (script_assets_tests skipped).
+
+## Codepoint collision check (Task 1, 2026-12-05)
+
+Source: bitcoin/bips master (BIP-360 text at commit 5fd96e9, v0.12.1), all opcode/leaf/witness BIPs
+fetched and grepped, plus `gh search code` over the whole bips repo for each codepoint.
+
+| Our value | Collides with | Status of other BIP | Scope of overlap | Verdict |
+|---|---|---|---|---|
+| leaf version `0xc2` | BIP-441 "Restoration of disabled script (Tapleaf 0xC2)" | Draft | Same leaf-version namespace; BIP-360 shares tapscript leaf versions with P2TR | **Collision** |
+| `0xbb` (OP_SUCCESS187) | BIP-443 OP_CHECKCONTRACTVERIFY; BIP-345 OP_VAULT | 443 Draft; 345 Closed | Both defined in leaf `0xc0`; ours only in our own leaf | Name overlap, not consensus-conflicting while leaf differs |
+| `0xbc` (OP_SUCCESS188) | BIP-345 OP_VAULT_RECOVER | Closed | leaf `0xc0` only | No live collision |
+| `key_version 0x01` | BIP-118 SIGHASH_ANYPREVOUT (`key_version = 0x01`) | Draft | Same BIP-342 sighash-extension field | **Collision** |
+| witness version 2 (BIP-360) | BIP-460 "CISA for Taproot Key Path Spends in SegWit v2" | Draft | Same witness version; BIP-460 says v2 "subject to coordination" | Upstream BIP conflict, not ours to change |
+
+Not colliding: OP_CAT `0x7e` (BIP-347), CTV `0xb3` (BIP-119), CSFS `0xcc` (BIP-348),
+INTERNALKEY `0xcb` (BIP-349), PAIRCOMMIT `0xcd` (BIP-442), TEMPLATEHASH `0xce` (BIP-446),
+TXHASH `0xbd` (BIP-346), TWEAKADD `0xbe` (BIP-449).
+
+Free candidates if values must change: leaf version `0xc4` (no BIP use found);
+opcodes `0xbf`/`0xc0` (OP_SUCCESS191/192; no BIP use found — `0xbe`=OP_SUCCESS190 is taken by BIP-449); key_version `0x02` (no BIP use).
+
+Values NOT changed: per dispatch instruction, Task 1 stopped with NEEDS_CONTEXT pending a decision.
