@@ -34,8 +34,10 @@ enum BuriedDeployment : int16_t {
     DEPLOYMENT_SEGWIT,
     // P2MR (BIP 360). Fork-only: never active on mainnet, testnet3, testnet4 or the default signet.
     DEPLOYMENT_P2MR,
+    // Hybrid Schnorr+ML-DSA leaves in P2MR outputs. Fork-only: never active on mainnet, testnet3, testnet4 or the default signet.
+    DEPLOYMENT_MLDSA_HYBRID,
 };
-constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_P2MR; }
+constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_MLDSA_HYBRID; }
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
@@ -112,6 +114,8 @@ struct Params {
     int SegwitHeight;
     /** Block height at which P2MR (BIP 360) becomes active */
     int P2MRHeight;
+    /** Block height at which hybrid Schnorr+ML-DSA leaves become active (must be >= P2MRHeight) */
+    int MLDSAHybridHeight;
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;
@@ -159,6 +163,8 @@ struct Params {
             return SegwitHeight;
         case DEPLOYMENT_P2MR:
             return P2MRHeight;
+        case DEPLOYMENT_MLDSA_HYBRID:
+            return MLDSAHybridHeight;
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }

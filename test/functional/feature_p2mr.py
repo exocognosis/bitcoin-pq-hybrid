@@ -35,7 +35,7 @@ class P2MRTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
-        self.extra_args = [[f"-testactivationheight=p2mr@{P2MR_HEIGHT}"]]
+        self.extra_args = [[f"-testactivationheight=p2mr@{P2MR_HEIGHT}", f"-testactivationheight=mldsa_hybrid@{P2MR_HEIGHT}"]]
 
     def p2mr_active(self):
         return self.nodes[0].getdeploymentinfo()["deployments"]["p2mr"]["active"]

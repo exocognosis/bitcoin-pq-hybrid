@@ -31,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <span>
+#include <stdexcept>
 #include <utility>
 
 using namespace util::hex_literals;
@@ -96,7 +97,14 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
         case Consensus::BuriedDeployment::DEPLOYMENT_P2MR:
             consensus.P2MRHeight = int{height};
             break;
+        case Consensus::BuriedDeployment::DEPLOYMENT_MLDSA_HYBRID:
+            consensus.MLDSAHybridHeight = int{height};
+            break;
         }
+    }
+
+    if (consensus.MLDSAHybridHeight < consensus.P2MRHeight) {
+        throw std::runtime_error("mldsa_hybrid activation height must be >= p2mr");
     }
 
     for (const auto& [deployment_pos, version_bits_params] : opts.version_bits_parameters) {
@@ -127,6 +135,7 @@ public:
         consensus.CSVHeight = 419328; // 000000000000000004a1b34462cb8aeebd5799177f7a29cf28f2d1961716b5b5
         consensus.SegwitHeight = 481824; // 0000000000000000001c8018d9cb3b742ef25114f27563e3fc4a1902167f9893
         consensus.P2MRHeight = std::numeric_limits<int>::max(); // never active
+        consensus.MLDSAHybridHeight = std::numeric_limits<int>::max(); // never active
         consensus.MinBIP9WarningHeight = 711648; // taproot activation height + miner confirmation window
         consensus.powLimit = uint256{"00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
@@ -258,6 +267,7 @@ public:
         consensus.CSVHeight = 770112; // 00000000025e930139bac5c6c31a403776da130831ab85be56578f3fa75369bb
         consensus.SegwitHeight = 834624; // 00000000002b980fcd729daaa248fd9316a5200e9b367f4ff2c42453e84201ca
         consensus.P2MRHeight = std::numeric_limits<int>::max(); // never active
+        consensus.MLDSAHybridHeight = std::numeric_limits<int>::max(); // never active
         consensus.MinBIP9WarningHeight = 2013984; // taproot activation height + miner confirmation window
         consensus.powLimit = uint256{"00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
@@ -365,6 +375,7 @@ public:
         consensus.CSVHeight = 1;
         consensus.SegwitHeight = 1;
         consensus.P2MRHeight = std::numeric_limits<int>::max(); // never active
+        consensus.MLDSAHybridHeight = std::numeric_limits<int>::max(); // never active
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
@@ -519,6 +530,7 @@ public:
         consensus.SegwitHeight = 1;
         // P2MR is active from height 1 on custom signets only; never on the default signet.
         consensus.P2MRHeight = options.challenge ? 1 : std::numeric_limits<int>::max();
+        consensus.MLDSAHybridHeight = options.challenge ? 1 : std::numeric_limits<int>::max();
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
         consensus.nPowTargetSpacing = 10 * 60;
         consensus.fPowAllowMinDifficultyBlocks = false;
@@ -609,6 +621,7 @@ public:
         consensus.CSVHeight = 1;    // Always active unless overridden
         consensus.SegwitHeight = 0; // Always active unless overridden
         consensus.P2MRHeight = 1;   // Active unless overridden with -testactivationheight=p2mr@N
+        consensus.MLDSAHybridHeight = 1; // Active unless overridden with -testactivationheight=mldsa_hybrid@N
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 24 * 60 * 60; // one day

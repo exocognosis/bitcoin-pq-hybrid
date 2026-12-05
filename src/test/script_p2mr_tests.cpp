@@ -349,6 +349,7 @@ BOOST_AUTO_TEST_CASE(p2mr_deployment)
     BOOST_CHECK_EQUAL(CChainParams::RegTest()->GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_P2MR), 1);
     CChainParams::RegTestOptions opts;
     opts.dep_opts.activation_heights[Consensus::DEPLOYMENT_P2MR] = 150;
+    opts.dep_opts.activation_heights[Consensus::DEPLOYMENT_MLDSA_HYBRID] = 150; // must be >= p2mr
     BOOST_CHECK_EQUAL(CChainParams::RegTest(opts)->GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_P2MR), 150);
 }
 

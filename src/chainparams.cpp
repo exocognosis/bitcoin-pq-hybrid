@@ -40,6 +40,11 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
         const auto deployment_name{arg.substr(0, found)};
         if (const auto buried_deployment = GetBuriedDeployment(deployment_name)) {
             options.activation_heights[*buried_deployment] = *height;
+            const auto p2mr{options.activation_heights.find(Consensus::DEPLOYMENT_P2MR)};
+            const auto mldsa{options.activation_heights.find(Consensus::DEPLOYMENT_MLDSA_HYBRID)};
+            if (p2mr != options.activation_heights.end() && mldsa != options.activation_heights.end() && mldsa->second < p2mr->second) {
+                throw std::runtime_error("mldsa_hybrid activation height must be >= p2mr");
+            }
         } else {
             throw std::runtime_error(strprintf("Invalid name (%s) for -testactivationheight=name@height.", arg));
         }

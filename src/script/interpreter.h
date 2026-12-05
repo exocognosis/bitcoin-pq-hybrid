@@ -149,6 +149,9 @@ enum class script_verify_flag_name : uint8_t {
     // P2MR validation (BIP 360): witness v2, 32-byte program committing to a script tree Merkle root
     SCRIPT_VERIFY_P2MR,
 
+    // Hybrid Schnorr+ML-DSA leaves in P2MR outputs (consensus gate only; requires SCRIPT_VERIFY_P2MR)
+    SCRIPT_VERIFY_MLDSA_HYBRID,
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER
