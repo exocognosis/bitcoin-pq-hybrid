@@ -85,6 +85,8 @@ extern const std::string VERSION;
 extern const std::string WALLETDESCRIPTOR;
 extern const std::string WALLETDESCRIPTORCKEY;
 extern const std::string WALLETDESCRIPTORKEY;
+extern const std::string WALLETDESCRIPTORCMLDSASEED;
+extern const std::string WALLETDESCRIPTORMLDSASEED;
 extern const std::string WATCHMETA;
 extern const std::string WATCHS;
 
@@ -254,6 +256,10 @@ public:
 
     bool WriteDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const CPrivKey& privkey);
     bool WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKey& pubkey, const std::vector<unsigned char>& secret);
+    //! ML-DSA KeyGen seed xi of the key whose public key hashes (SHA256) to pk_hash, with its parameter-set byte.
+    bool WriteDescriptorMLDSASeed(const uint256& desc_id, const uint256& pk_hash, uint8_t param, std::span<const unsigned char> seed);
+    //! Encrypted variant; erases the plaintext record.
+    bool WriteCryptedDescriptorMLDSASeed(const uint256& desc_id, const uint256& pk_hash, uint8_t param, const std::vector<unsigned char>& secret);
     bool WriteDescriptor(const uint256& desc_id, const WalletDescriptor& descriptor);
     bool WriteDescriptorDerivedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index);
     bool WriteDescriptorParentCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index);

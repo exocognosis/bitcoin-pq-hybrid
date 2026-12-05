@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 class CKey;
@@ -34,6 +35,7 @@ class CMLDSAKey
     mldsa::ParamSet m_ps{mldsa::ParamSet::MLDSA44};
     std::vector<unsigned char> m_pk;
     MLDSASecretKey m_sk;
+    MLDSASecretKey m_seed; //!< The 32-byte KeyGen seed xi the pair was generated from
 
     CMLDSAKey() = default;
 
@@ -41,6 +43,8 @@ public:
     /** The caller (descriptor layer) guarantees hardened_child is the result of an all-hardened path.
      *  Returns nullopt if the key is invalid or keygen fails. */
     static std::optional<CMLDSAKey> FromBIP32(const CKey& hardened_child, mldsa::ParamSet ps);
+    /** Rebuild a key pair from its 32-byte KeyGen seed xi (as returned by GetSeed()). nullopt if keygen fails. */
+    static std::optional<CMLDSAKey> FromSeed(std::span<const unsigned char> xi, mldsa::ParamSet ps);
 
     CMLDSAKey(const CMLDSAKey&) = delete;
     CMLDSAKey& operator=(const CMLDSAKey&) = delete;
@@ -51,6 +55,8 @@ public:
     mldsa::ParamSet GetParamSet() const { return m_ps; }
     const std::vector<unsigned char>& GetPubKey() const { return m_pk; }
     bool IsEmptySecret() const { return m_sk.empty(); }
+    /** The KeyGen seed xi: secret, equivalent to the secret key (wallets persist it instead of the secret key). */
+    std::span<const unsigned char> GetSeed() const { return m_seed; }
 
     /** Hedged by default; deterministic only when rnd is supplied. False if the secret is gone. */
     bool Sign(const uint256& msg, std::vector<unsigned char>& sig,

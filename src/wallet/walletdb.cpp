@@ -59,6 +59,8 @@ const std::string WALLETDESCRIPTORCACHE{"walletdescriptorcache"};
 const std::string WALLETDESCRIPTORLHCACHE{"walletdescriptorlhcache"};
 const std::string WALLETDESCRIPTORCKEY{"walletdescriptorckey"};
 const std::string WALLETDESCRIPTORKEY{"walletdescriptorkey"};
+const std::string WALLETDESCRIPTORCMLDSASEED{"walletdescriptorcmldsaseed"};
+const std::string WALLETDESCRIPTORMLDSASEED{"walletdescriptormldsaseed"};
 const std::string WATCHMETA{"watchmeta"};
 const std::string WATCHS{"watchs"};
 const std::unordered_set<std::string> LEGACY_TYPES{CRYPTED_KEY, CSCRIPT, DEFAULTKEY, HDCHAIN, KEYMETA, KEY, OLD_KEY, POOL, WATCHMETA, WATCHS};
@@ -238,6 +240,21 @@ bool WalletBatch::WriteCryptedDescriptorKey(const uint256& desc_id, const CPubKe
         return false;
     }
     EraseIC(std::make_pair(DBKeys::WALLETDESCRIPTORKEY, std::make_pair(desc_id, pubkey)));
+    return true;
+}
+
+bool WalletBatch::WriteDescriptorMLDSASeed(const uint256& desc_id, const uint256& pk_hash, uint8_t param, std::span<const unsigned char> seed)
+{
+    return WriteIC(std::make_pair(DBKeys::WALLETDESCRIPTORMLDSASEED, std::make_pair(desc_id, pk_hash)),
+                   std::make_pair(param, CKeyingMaterial(seed.begin(), seed.end())), false);
+}
+
+bool WalletBatch::WriteCryptedDescriptorMLDSASeed(const uint256& desc_id, const uint256& pk_hash, uint8_t param, const std::vector<unsigned char>& secret)
+{
+    if (!WriteIC(std::make_pair(DBKeys::WALLETDESCRIPTORCMLDSASEED, std::make_pair(desc_id, pk_hash)), std::make_pair(param, secret), false)) {
+        return false;
+    }
+    EraseIC(std::make_pair(DBKeys::WALLETDESCRIPTORMLDSASEED, std::make_pair(desc_id, pk_hash)));
     return true;
 }
 
@@ -905,8 +922,52 @@ static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, DatabaseBatch& bat
         result = std::max(result, ckey_res.m_result);
         num_ckeys = ckey_res.m_records;
 
+        // Get ML-DSA KeyGen seeds (plaintext and encrypted)
+        MLDSASeedMap seeds;
+        prefix = PrefixStream(DBKeys::WALLETDESCRIPTORMLDSASEED, id);
+        LoadResult seed_res = LoadRecords(pwallet, batch, DBKeys::WALLETDESCRIPTORMLDSASEED, prefix,
+            [&id, &seeds] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
+            uint256 desc_id, pk_hash;
+            key >> desc_id >> pk_hash;
+            assert(desc_id == id);
+            uint8_t param;
+            CKeyingMaterial seed;
+            value >> param >> seed;
+            if (!MLDSAParamSetFromByte(param) || seed.size() != 32) {
+                err = "Error reading wallet database: descriptor ML-DSA seed corrupt";
+                return DBErrors::CORRUPT;
+            }
+            seeds.emplace(pk_hash, std::make_pair(param, std::move(seed)));
+            return DBErrors::LOAD_OK;
+        });
+        result = std::max(result, seed_res.m_result);
+
+        CryptedMLDSASeedMap cseeds;
+        prefix = PrefixStream(DBKeys::WALLETDESCRIPTORCMLDSASEED, id);
+        LoadResult cseed_res = LoadRecords(pwallet, batch, DBKeys::WALLETDESCRIPTORCMLDSASEED, prefix,
+            [&id, &cseeds] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
+            uint256 desc_id, pk_hash;
+            key >> desc_id >> pk_hash;
+            assert(desc_id == id);
+            uint8_t param;
+            std::vector<unsigned char> secret;
+            value >> param >> secret;
+            if (!MLDSAParamSetFromByte(param)) {
+                err = "Error reading wallet database: descriptor encrypted ML-DSA seed corrupt";
+                return DBErrors::CORRUPT;
+            }
+            cseeds.emplace(pk_hash, std::make_pair(param, std::move(secret)));
+            return DBErrors::LOAD_OK;
+        });
+        result = std::max(result, cseed_res.m_result);
+
         try {
             pwallet->LoadDescriptorScriptPubKeyMan(id, *desc, keys, ckeys);
+            if (!seeds.empty() || !cseeds.empty()) {
+                auto* spkm{dynamic_cast<DescriptorScriptPubKeyMan*>(pwallet->GetScriptPubKeyMan(id))};
+                if (!spkm) throw std::runtime_error("Error reading wallet database: ML-DSA seeds for a non-descriptor ScriptPubKeyMan");
+                spkm->LoadMLDSASeeds(seeds, cseeds);
+            }
         } catch (std::runtime_error& e) {
             strErr = e.what();
             return DBErrors::CORRUPT;

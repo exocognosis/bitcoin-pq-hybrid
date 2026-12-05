@@ -28,17 +28,24 @@ std::optional<CMLDSAKey> CMLDSAKey::FromBIP32(const CKey& hardened_child, mldsa:
 {
     if (!hardened_child.IsValid()) return std::nullopt;
     uint256 xi{DeriveMLDSASeed(hardened_child, ps)};
+    auto key{FromSeed(xi, ps)};
+    memory_cleanse(xi.begin(), xi.size());
+    return key;
+}
+
+std::optional<CMLDSAKey> CMLDSAKey::FromSeed(std::span<const unsigned char> xi, mldsa::ParamSet ps)
+{
+    if (xi.size() != 32) return std::nullopt;
     CMLDSAKey key;
     key.m_ps = ps;
+    key.m_seed.assign(xi.begin(), xi.end());
     key.m_sk.assign(mldsa::SecretKeySize(ps), 0);
-    const bool ok{mldsa::KeyGenFromSeed(ps, std::span<const unsigned char, 32>{xi.begin(), 32}, key.m_pk, key.m_sk)};
-    memory_cleanse(xi.begin(), xi.size());
-    if (!ok) return std::nullopt; // key's destructor cleanses m_sk
+    if (!mldsa::KeyGenFromSeed(ps, xi.first<32>(), key.m_pk, key.m_sk)) return std::nullopt; // key's destructor cleanses
     return key;
 }
 
 CMLDSAKey::CMLDSAKey(CMLDSAKey&& other) noexcept
-    : m_ps{other.m_ps}, m_pk{std::move(other.m_pk)}, m_sk{std::move(other.m_sk)}
+    : m_ps{other.m_ps}, m_pk{std::move(other.m_pk)}, m_sk{std::move(other.m_sk)}, m_seed{std::move(other.m_seed)}
 {
     other.Wipe();
 }
@@ -50,6 +57,7 @@ CMLDSAKey& CMLDSAKey::operator=(CMLDSAKey&& other) noexcept
         m_ps = other.m_ps;
         m_pk = std::move(other.m_pk);
         m_sk = std::move(other.m_sk);
+        m_seed = std::move(other.m_seed);
         other.Wipe();
     }
     return *this;
@@ -61,6 +69,8 @@ void CMLDSAKey::Wipe()
 {
     if (!m_sk.empty()) memory_cleanse(m_sk.data(), m_sk.size());
     m_sk.clear();
+    if (!m_seed.empty()) memory_cleanse(m_seed.data(), m_seed.size());
+    m_seed.clear();
     m_pk.clear();
 }
 

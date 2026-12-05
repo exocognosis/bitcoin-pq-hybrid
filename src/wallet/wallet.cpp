@@ -2221,6 +2221,16 @@ bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint,
         }
     }
 
+    // P2MR inputs are not signed before MLDSA_HYBRID is active (see DescriptorScriptPubKeyMan::GetSigningProvider)
+    if (!IsMLDSAHybridActive()) {
+        for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+            const auto coin{coins.find(tx.vin[i].prevout)};
+            if (coin != coins.end() && coin->second.out.scriptPubKey.IsPayToMerkleRoot()) {
+                input_errors[i] = Untranslated(P2MR_HYBRID_INACTIVE_ERROR);
+            }
+        }
+    }
+
     // At this point, one input was not fully signed otherwise we would have exited already
     return false;
 }

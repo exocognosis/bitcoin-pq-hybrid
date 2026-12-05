@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026-present The Bitcoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""Test receiving and spending hybrid Schnorr + ML-DSA P2MR outputs with the descriptor wallet.
+
+- Seed mode (T1 ML-DSA-44 and -87): private mr() import, receive, send; the public descriptor shows the ML-DSA key
+  as [origin]hex; listdescriptors private shows the xprv form until the wallet is reloaded.
+- Deposit scheme: ranged EC key + fixed ML-DSA key gives distinct, spendable addresses.
+- T2 2-of-3 across three wallets via PSBT (sequential and combinepsbt); T3 primary and CSV-delayed recovery.
+- HSM-native mode: watch-only wallet with the public descriptor; Python signs ML-DSA into the PSBT.
+- Fee rate >= requested for every template; bumpfee on a hybrid spend.
+- Persistence: the ML-DSA seed survives unloadwallet/loadwallet; it is encrypted (no plaintext record on disk) in
+  encrypted wallets, and a locked wallet cannot sign.
+- Activation gate (R12): before MLDSA_HYBRID is active mr() imports are refused and P2MR inputs are not signed.
+- Every spend uses a depth-1 control block (33 bytes).
+"""
+
+import hashlib
+import re
+import subprocess
+from decimal import Decimal
+
+from test_framework import mldsa
+from test_framework.descriptors import descsum_create
+from test_framework.extendedkey import ExtendedPrivateKey
+from test_framework.hybrid import (
+    KEY_VERSION_MLDSA,
+    derive_mldsa_seed,
+    sighash,
+    t1_script,
+    t1_tree,
+    t2_tree,
+    t3_tree,
+)
+from test_framework.hybrid_spend import MLDSA_CONTEXT
+from test_framework.messages import COIN, CTransaction, CTxOut, from_binary, ser_string
+from test_framework.psbt import PSBT, PSBT_GLOBAL_UNSIGNED_TX, PSBT_IN_PROPRIETARY, PSBT_IN_WITNESS_UTXO
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import assert_equal, assert_greater_than_or_equal, assert_raises_rpc_error
+
+FEE_RATE = 7  # sat/vB
+DELAY = 10
+R12_ERROR = "P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active"
+SEED_RECORD = "walletdescriptormldsaseed"
+CSEED_RECORD = "walletdescriptorcmldsaseed"
+EC_PATH = "86h/1h/0h/0"
+PQ_PATH = {"44": "9360h/0h/0h", "87": "9360h/1h/0h"}
+
+
+def xprv(tag):
+    return ExtendedPrivateKey.from_seed(hashlib.sha256(tag.encode()).digest())
+
+
+def ec_xonly(root, index):
+    return root.derive_path(f"{EC_PATH}/{index}").key.get_pubkey().get_bytes()[1:]
+
+
+def pq_keys(desc):
+    """ML-DSA public keys, in descriptor order, from a public descriptor string."""
+    return [bytes.fromhex(h) for h in re.findall(r"mldsa(?:44|87)\(\[[0-9a-f]{8}(?:/[0-9]+h)*\]([0-9a-f]+)\)", desc)]
+
+
+class WalletP2MRHybridTest(BitcoinTestFramework):
+    def set_test_params(self):
+        self.num_nodes = 2
+        self.setup_clean_chain = True
+        self.extra_args = [
+            ["-txindex"],  # p2mr and mldsa_hybrid active from height 1
+            ["-testactivationheight=p2mr@500", "-testactivationheight=mldsa_hybrid@500"],
+        ]
+
+    def skip_test_if_missing_module(self):
+        self.skip_if_no_wallet()
+
+    def setup_network(self):
+        self.setup_nodes()  # independent chains: never connect the late-activation node
+
+    def gen(self, n, node=None):
+        return self.generate(node or self.nodes[0], n, sync_fun=self.no_op)
+
+    # ---- descriptor helpers ----
+
+    def pair(self, root, pq, index="0", private=True):
+        """'EC,mldsaNN(PQ)' for one key pair; the public form comes from getdescriptorinfo."""
+        s = f"{root.to_string()}/{EC_PATH}/{index},mldsa{pq}({root.to_string()}/{PQ_PATH[pq]})"
+        if private:
+            return s
+        pub = self.nodes[0].getdescriptorinfo(f"mr(hybrid({s}))")["descriptor"]
+        pq_pub = re.search(r"mldsa(?:44|87)\([^)]*\)", pub).group(0)
+        account = root.derive_path(EC_PATH.rsplit("/", 1)[0])
+        return f"[{root._fingerprint().hex()}/{EC_PATH.rsplit('/', 1)[0]}]{account.pubkey().to_string()}/0/{index},{pq_pub}"
+
+    def import_mr(self, wallet, desc, **kwargs):
+        req = {"desc": descsum_create(desc), "timestamp": "now"}
+        req.update(kwargs)
+        res = wallet.importdescriptors([req])[0]
+        assert res["success"], res
+        return self.mr_desc(wallet)
+
+    def mr_desc(self, wallet, private=False):
+        descs = [d["desc"] for d in wallet.listdescriptors(private)["descriptors"] if d["desc"].startswith("mr(")]
+        assert_equal(len(descs), 1)
+        return descs[0]
+
+    def spk_of(self, addr):
+        return self.nodes[0].validateaddress(addr)["scriptPubKey"]
+
+    # ---- funding / spending checks ----
+
+    def fund(self, addr, amount=Decimal("1")):
+        txid = self.funder.sendtoaddress(addr, amount)
+        tx = self.funder.gettransaction(txid, verbose=True)["decoded"]
+        vout = [o["n"] for o in tx["vout"] if o["scriptPubKey"].get("address") == addr][0]
+        self.gen(1)
+        return {"txid": txid, "vout": vout}
+
+    def check_spend(self, tx_hex, fee, label, fee_rate=FEE_RATE):
+        """Every P2MR input reveals a depth-1 leaf; the fee rate is at least the requested one."""
+        node = self.nodes[0]
+        dec = node.decoderawtransaction(tx_hex)
+        n_p2mr = 0
+        for vin in dec["vin"]:
+            prev = node.getrawtransaction(vin["txid"], True)["vout"][vin["vout"]]["scriptPubKey"]["hex"]
+            if prev.startswith("5220"):
+                n_p2mr += 1
+                assert_equal(len(bytes.fromhex(vin["txinwitness"][-1])), 33)
+        assert n_p2mr > 0
+        fee_sat = int(Decimal(fee) * COIN)
+        rate = Decimal(fee_sat) / dec["vsize"]
+        self.log.info(f"  fee check {label}: inputs={len(dec['vin'])} vsize={dec['vsize']} fee={fee_sat} sat "
+                      f"rate={rate:.3f} sat/vB (requested {fee_rate})")
+        self.fee_log.append((label, dec["vsize"], fee_sat, rate))
+        assert_greater_than_or_equal(rate, fee_rate)
+        return dec
+
+    def send_and_check(self, wallet, label, inputs=None, amount=Decimal("0.3")):
+        opts = {"fee_rate": FEE_RATE}
+        if inputs is not None:
+            opts.update(inputs=inputs, add_inputs=False)
+        res = wallet.send(outputs=[{self.funder.getnewaddress(): amount}], **opts)
+        assert res["complete"], res
+        tx = wallet.gettransaction(res["txid"])
+        self.check_spend(tx["hex"], -tx["fee"], label)
+        self.gen(1)
+        assert_equal(wallet.gettransaction(res["txid"])["confirmations"], 1)
+        return res["txid"]
+
+    def finalize_and_broadcast(self, psbt, label):
+        fin = self.nodes[0].finalizepsbt(psbt)
+        assert fin["complete"], fin
+        fee = self.nodes[0].decodepsbt(psbt)["fee"]
+        self.check_spend(fin["hex"], fee, label)
+        txid = self.nodes[0].sendrawtransaction(fin["hex"])
+        self.gen(1)
+        return txid
+
+    def run_test(self):
+        self.fee_log = []
+        node = self.nodes[0]
+        self.gen(101)
+        self.funder = node.get_wallet_rpc(self.default_wallet_name)
+        self.test_seed_mode()
+        self.test_deposit_scheme()
+        self.test_t2()
+        self.test_t3()
+        self.test_hsm()
+        self.test_bumpfee()
+        self.test_reload()
+        self.test_encryption()
+        self.test_activation_gate()
+        self.log.info("Fee summary: " + "; ".join(f"{l} {v}vB {f}sat {r:.2f}" for l, v, f, r in self.fee_log))
+
+    def test_seed_mode(self):
+        node = self.nodes[0]
+        for pq in ["44", "87"]:
+            self.log.info(f"Seed mode T1 ML-DSA-{pq}: import, receive, send")
+            root = xprv(f"t1-{pq}")
+            name = f"t1_{pq}"
+            node.createwallet(name)
+            w = node.get_wallet_rpc(name)
+            pub = self.import_mr(w, f"mr(hybrid({self.pair(root, pq)}))")
+            # Public descriptor: ML-DSA key as [origin]hex, no xprv anywhere.
+            assert "tprv" not in pub
+            fp = root._fingerprint().hex()
+            assert f"mldsa{pq}([{fp}/{PQ_PATH[pq]}]" in pub
+            # The private form keeps the xprv-derived ML-DSA key while the descriptor is in memory.
+            assert f"mldsa{pq}({root.to_string()}/{PQ_PATH[pq]})" in self.mr_desc(w, private=True)
+            # Address cross-check against the Python tree.
+            [pq_pk] = pq_keys(pub)
+            addr = node.deriveaddresses(pub)[0]
+            assert_equal(self.spk_of(addr), t1_tree(ec_xonly(root, 0), pq_pk).scriptPubKey.hex())
+            if pq == "44":
+                # xi = TaggedHash("MLDSA/seed", child || param) reproduces the wallet's ML-DSA key.
+                seed = derive_mldsa_seed(root.derive_path(PQ_PATH[pq]).key.get_bytes(), pq)
+                assert_equal(mldsa.keygen(seed, pq)[0], pq_pk)
+            utxo = self.fund(addr)
+            assert_equal(w.getbalance(), 1)
+            self.send_and_check(w, f"T1-{pq}", inputs=[utxo])
+
+    def test_deposit_scheme(self):
+        self.log.info("Deposit scheme: ranged EC key + fixed ML-DSA key")
+        node = self.nodes[0]
+        root = xprv("deposit")
+        node.createwallet("deposit")
+        w = node.get_wallet_rpc("deposit")
+        pub = self.import_mr(w, f"mr(hybrid({self.pair(root, '44', index='*')}))", range=[0, 4])
+        [pq_pk] = pq_keys(pub)
+        addrs = node.deriveaddresses(pub, [0, 4])
+        assert_equal(len(set(addrs)), 5)
+        for i, addr in enumerate(addrs):
+            assert_equal(self.spk_of(addr), t1_tree(ec_xonly(root, i), pq_pk).scriptPubKey.hex())
+            assert w.getaddressinfo(addr)["ismine"]
+        self.funder.sendmany("", {a: Decimal("0.2") for a in addrs})
+        self.gen(1)
+        assert_equal(len(w.listunspent()), 5)
+        res = w.sendall(recipients=[self.funder.getnewaddress()], fee_rate=FEE_RATE)
+        assert res["complete"]
+        tx = w.gettransaction(res["txid"])
+        dec = self.check_spend(tx["hex"], -tx["fee"], "deposit 5-in")
+        assert_equal(len(dec["vin"]), 5)
+        self.gen(1)
+        assert_equal(w.getbalance(), 0)
+
+    def test_t2(self):
+        self.log.info("T2 2-of-3 across three wallets")
+        node = self.nodes[0]
+        roots = [xprv("t2-a"), xprv("t2-b"), xprv("t2-c")]
+        pqs = ["44", "44", "87"]
+        wallets = []
+        pubs = []
+        for i, name in enumerate(["t2_a", "t2_b", "t2_c"]):
+            hks = ",".join(f"hk({self.pair(roots[j], pqs[j], private=(i == j))})" for j in range(3))
+            node.createwallet(name)
+            w = node.get_wallet_rpc(name)
+            pubs.append(self.import_mr(w, f"mr(hybrid_multi(2,{hks}))"))
+            wallets.append(w)
+        assert_equal(len(set(pubs)), 1)
+        pq_pks = pq_keys(pubs[0])
+        addr = node.deriveaddresses(pubs[0])[0]
+        expect = t2_tree(2, [ec_xonly(r, 0) for r in roots], pq_pks).scriptPubKey.hex()
+        assert_equal(self.spk_of(addr), expect)
+        a, b, c = wallets
+        outputs = [{self.funder.getnewaddress(): Decimal("0.5")}]
+        opts = {"add_inputs": False, "fee_rate": FEE_RATE}
+
+        self.log.info("  sequential: A alone incomplete, A then B complete")
+        utxo = self.fund(addr)
+        psbt = a.walletcreatefundedpsbt(inputs=[utxo], outputs=outputs, options=opts)["psbt"]
+        dec = node.decodepsbt(psbt)["inputs"][0]
+        assert_equal(len(dec["mldsa_bip32_derivs"]), 3)
+        assert "p2mr_leaf_scripts" in dec
+        pa = a.walletprocesspsbt(psbt)
+        assert not pa["complete"]
+        assert_equal(len(node.decodepsbt(pa["psbt"])["inputs"][0]["mldsa_script_sigs"]), 1)
+        assert not node.finalizepsbt(pa["psbt"])["complete"]
+        pab = b.walletprocesspsbt(pa["psbt"])
+        assert pab["complete"]
+        self.finalize_and_broadcast(pab["psbt"], "T2 2-of-3 (A+B)")
+
+        self.log.info("  parallel: A and C sign separately, combinepsbt, finalize")
+        utxo = self.fund(addr)
+        psbt = c.walletcreatefundedpsbt(inputs=[utxo], outputs=outputs, options=opts)["psbt"]
+        pa = a.walletprocesspsbt(psbt)
+        pc = c.walletprocesspsbt(psbt)
+        assert not pa["complete"] and not pc["complete"]
+        combined = node.combinepsbt([pa["psbt"], pc["psbt"]])
+        self.finalize_and_broadcast(combined, "T2 2-of-3 (A+C, ML-DSA-87)")
+
+    def test_t3(self):
+        self.log.info("T3: primary leaf, CSV-delayed recovery leaf")
+        node = self.nodes[0]
+        p_root, r_root = xprv("t3-primary"), xprv("t3-recovery")
+
+        def desc(p_priv, r_priv):
+            return (f"mr({{hybrid({self.pair(p_root, '44', private=p_priv)}),"
+                    f"delayed({DELAY},hybrid({self.pair(r_root, '87', private=r_priv)}))}})")
+        node.createwallet("t3_p")
+        node.createwallet("t3_r")
+        wp, wr = node.get_wallet_rpc("t3_p"), node.get_wallet_rpc("t3_r")
+        pub = self.import_mr(wp, desc(True, False))
+        assert_equal(self.import_mr(wr, desc(False, True)), pub)
+        pq_p, pq_r = pq_keys(pub)
+        addr = node.deriveaddresses(pub)[0]
+        expect = t3_tree(t1_script(ec_xonly(p_root, 0), pq_p), t1_script(ec_xonly(r_root, 0), pq_r), DELAY)
+        assert_equal(self.spk_of(addr), expect.scriptPubKey.hex())
+
+        utxo = self.fund(addr)
+        self.send_and_check(wp, "T3 primary", inputs=[utxo])
+
+        utxo = self.fund(addr)
+        outputs = [{self.funder.getnewaddress(): Decimal("0.5")}]
+        opts = {"add_inputs": False, "fee_rate": FEE_RATE}
+        # Recovery keys only: without the CSV sequence the recovery leaf cannot be satisfied.
+        psbt = wr.walletcreatefundedpsbt(inputs=[utxo], outputs=outputs, options=opts)["psbt"]
+        assert not wr.walletprocesspsbt(psbt)["complete"]
+        psbt = wr.walletcreatefundedpsbt(inputs=[dict(utxo, sequence=DELAY)], outputs=outputs, options=opts)["psbt"]
+        signed = wr.walletprocesspsbt(psbt)
+        assert signed["complete"]
+        fin = node.finalizepsbt(signed["psbt"])
+        res = node.testmempoolaccept([fin["hex"]])[0]
+        assert_equal(res["reject-reason"], "non-BIP68-final")
+        self.gen(DELAY - 2)
+        assert_equal(node.testmempoolaccept([fin["hex"]])[0]["reject-reason"], "non-BIP68-final")
+        self.gen(1)
+        assert node.testmempoolaccept([fin["hex"]])[0]["allowed"]
+        self.finalize_and_broadcast(signed["psbt"], "T3 recovery (ML-DSA-87)")
+
+    def hsm_sign(self, psbt_b64, info, pq_pk, pq_sk):
+        """Play the HSM: ML-DSA-sign input 0 over the BIP-342 sighash and add a p2mr subtype 0x00 record."""
+        psbt = PSBT.from_base64(psbt_b64)
+        tx = from_binary(CTransaction, psbt.g.map[PSBT_GLOBAL_UNSIGNED_TX])
+        utxo = from_binary(CTxOut, psbt.i[0].map[PSBT_IN_WITNESS_UTXO])
+        leaf = info.leaves["t1"]
+        msg = sighash(tx, 0, [utxo], leaf, KEY_VERSION_MLDSA, 0)
+        sig = mldsa.sign(pq_sk, msg, MLDSA_CONTEXT)
+        assert mldsa.verify(pq_pk, msg, sig, MLDSA_CONTEXT)
+        key = bytes([PSBT_IN_PROPRIETARY]) + ser_string(b"p2mr") + bytes([0x00]) + leaf.leaf_hash + hashlib.sha256(pq_pk).digest()
+        psbt.i[0].map[key] = sig
+        return psbt.to_base64()
+
+    def test_hsm(self):
+        self.log.info("HSM-native mode: watch-only wallet, Python ML-DSA signer")
+        node = self.nodes[0]
+        ec_root = xprv("hsm-ec")
+        pq_pk, pq_sk = mldsa.keygen(hashlib.sha256(b"hsm-pq").digest(), "44")
+        pq = f"mldsa44([deadbeef/9360h/0h/0h]{pq_pk.hex()})"
+        node.createwallet("hsm_watch", disable_private_keys=True)
+        node.createwallet("hsm_ec")
+        watch, ecw = node.get_wallet_rpc("hsm_watch"), node.get_wallet_rpc("hsm_ec")
+        ec_pub = self.pair(ec_root, "44", private=False).split(",")[0]
+        pub = self.import_mr(watch, f"mr(hybrid({ec_pub},{pq}))")
+        assert_equal(self.import_mr(ecw, f"mr(hybrid({ec_root.to_string()}/{EC_PATH}/0,{pq}))"), pub)
+        info = t1_tree(ec_xonly(ec_root, 0), pq_pk)
+        addr = node.deriveaddresses(pub)[0]
+        assert_equal(self.spk_of(addr), info.scriptPubKey.hex())
+        opts = {"add_inputs": False, "fee_rate": FEE_RATE, "subtractFeeFromOutputs": [0]}
+
+        for order in ["hsm-first", "ec-first"]:
+            self.log.info(f"  {order}")
+            utxo = self.fund(addr)
+            psbt = watch.walletcreatefundedpsbt(inputs=[utxo], outputs=[{self.funder.getnewaddress(): 1}], options=opts, psbt_version=0)["psbt"]
+            dec = node.decodepsbt(psbt)["inputs"][0]
+            assert_equal(dec["mldsa_bip32_derivs"][0]["pubkey"], pq_pk.hex())
+            assert_equal(dec["mldsa_bip32_derivs"][0]["path"], "m/9360h/0h/0h")
+            assert "p2mr_leaf_scripts" in dec and "mldsa_script_sigs" not in dec
+            assert not watch.walletprocesspsbt(psbt)["complete"]
+            if order == "hsm-first":
+                psbt = self.hsm_sign(psbt, info, pq_pk, pq_sk)
+                res = ecw.walletprocesspsbt(psbt)
+                assert res["complete"]
+                psbt = res["psbt"]
+            else:
+                res = ecw.walletprocesspsbt(psbt)
+                assert not res["complete"]
+                psbt = self.hsm_sign(res["psbt"], info, pq_pk, pq_sk)
+            self.finalize_and_broadcast(psbt, f"HSM T1-44 ({order})")
+        assert_equal(watch.getbalance(), 0)
+
+    def test_bumpfee(self):
+        self.log.info("bumpfee on a hybrid spend")
+        w = self.nodes[0].get_wallet_rpc("t1_87")
+        utxo = self.fund(self.nodes[0].deriveaddresses(self.mr_desc(w))[0])
+        res = w.send(outputs=[{self.funder.getnewaddress(): Decimal("0.3")}], inputs=[utxo], add_inputs=False,
+                     fee_rate=FEE_RATE, replaceable=True)
+        assert res["complete"]
+        bump = w.bumpfee(res["txid"], fee_rate=3 * FEE_RATE)
+        tx = w.gettransaction(bump["txid"])
+        self.check_spend(tx["hex"], -tx["fee"], "bumpfee T1-87", fee_rate=3 * FEE_RATE)
+        assert_equal(self.nodes[0].getmempoolentry(bump["txid"])["fees"]["base"], -tx["fee"])
+        self.gen(1)
+        assert_equal(w.gettransaction(bump["txid"])["confirmations"], 1)
+
+    def test_reload(self):
+        self.log.info("Reload: the ML-DSA secret survives unloadwallet/loadwallet")
+        node = self.nodes[0]
+        for pq in ["44", "87"]:
+            name = f"t1_{pq}"
+            root = xprv(f"t1-{pq}")
+            node.unloadwallet(name)
+            node.loadwallet(name)
+            w = node.get_wallet_rpc(name)
+            priv = self.mr_desc(w, private=True)
+            # After reload only xi is stored: the ML-DSA key is shown in public form, the EC key as xprv.
+            assert root.to_string() in priv
+            assert f"mldsa{pq}([{root._fingerprint().hex()}/{PQ_PATH[pq]}]" in priv
+            utxo = self.fund(node.deriveaddresses(self.mr_desc(w))[0])
+            self.send_and_check(w, f"T1-{pq} after reload", inputs=[utxo])
+
+    def dump_records(self, name):
+        """Record keys (hex) of an unloaded wallet, via bitcoin-wallet dump."""
+        node = self.nodes[0]
+        dumpfile = node.datadir_path / f"{name}.dump"
+        args = [f"-datadir={node.datadir_path}", f"-chain={self.chain}", f"-wallet={name}", f"-dumpfile={dumpfile}", "dump"]
+        subprocess.run(self.get_binaries().wallet_argv() + args, check=True, capture_output=True)
+        keys = [line.split(",")[0] for line in dumpfile.read_text().splitlines()]
+        dumpfile.unlink()
+        return keys
+
+    def count_records(self, keys, record):
+        prefix = ser_string(record.encode()).hex()
+        return sum(1 for k in keys if k.startswith(prefix))
+
+    def test_encryption(self):
+        node = self.nodes[0]
+        for mode in ["encrypt-after-import", "import-into-encrypted"]:
+            self.log.info(f"Encrypted wallet ({mode})")
+            name = f"enc_{mode[:3]}"
+            root = xprv(f"enc-{mode}")
+            desc = f"mr(hybrid({self.pair(root, '87')}))"
+            if mode == "encrypt-after-import":
+                node.createwallet(name)
+                w = node.get_wallet_rpc(name)
+                self.import_mr(w, desc)
+                w.encryptwallet("pass")
+            else:
+                node.createwallet(name, passphrase="pass")
+                w = node.get_wallet_rpc(name)
+                w.walletpassphrase("pass", 600)
+                self.import_mr(w, desc)
+                w.walletlock()
+            utxo = self.fund(node.deriveaddresses(self.mr_desc(w))[0])
+            # Locked: no signing.
+            outputs = [{self.funder.getnewaddress(): Decimal("0.3")}]
+            res = w.send(outputs=outputs, inputs=[utxo], add_inputs=False)
+            assert not res["complete"]
+            assert "mldsa_script_sigs" not in node.decodepsbt(res["psbt"])["inputs"][0]
+            psbt = w.walletcreatefundedpsbt(inputs=[utxo], outputs=outputs, options={"add_inputs": False})["psbt"]
+            assert_raises_rpc_error(-13, "Please enter the wallet passphrase", w.walletprocesspsbt, psbt)
+            assert "mldsa_script_sigs" not in node.decodepsbt(w.walletprocesspsbt(psbt, sign=False)["psbt"])["inputs"][0]
+            # On disk: the ML-DSA seed is stored encrypted only.
+            node.unloadwallet(name)
+            if self.is_wallet_tool_compiled():
+                keys = self.dump_records(name)
+                assert_equal(self.count_records(keys, SEED_RECORD), 0)
+                assert_equal(self.count_records(keys, CSEED_RECORD), 1)
+            node.loadwallet(name)
+            w = node.get_wallet_rpc(name)
+            assert_raises_rpc_error(-13, "Please enter the wallet passphrase", w.walletprocesspsbt, psbt)
+            w.walletpassphrase("pass", 600)
+            signed = w.walletprocesspsbt(psbt)
+            assert signed["complete"]
+            w.walletlock()
+            assert_raises_rpc_error(-13, "Please enter the wallet passphrase", w.walletprocesspsbt, psbt)
+            w.walletpassphrase("pass", 600)
+            self.send_and_check(w, f"T1-87 encrypted ({mode})", inputs=[utxo])
+            w.walletlock()
+        # An unencrypted wallet stores the seed in plaintext, exactly once.
+        if self.is_wallet_tool_compiled():
+            node.unloadwallet("t1_44")
+            keys = self.dump_records("t1_44")
+            assert_equal(self.count_records(keys, SEED_RECORD), 1)
+            assert_equal(self.count_records(keys, CSEED_RECORD), 0)
+            node.loadwallet("t1_44")
+
+    def test_activation_gate(self):
+        self.log.info("R12: before MLDSA_HYBRID activation mr() imports are refused and P2MR inputs are not signed")
+        node0, late = self.nodes
+        self.gen(110, node=late)
+        assert late.getblockcount() < 499
+        late.createwallet("late")
+        w = late.get_wallet_rpc("late")
+        root = xprv("late")
+        res = w.importdescriptors([{"desc": descsum_create(f"mr(hybrid({self.pair(root, '44')}))"), "timestamp": "now"}])[0]
+        assert not res["success"]
+        assert_equal(res["error"]["message"], R12_ERROR)
+        assert_equal([d for d in w.listdescriptors()["descriptors"] if d["desc"].startswith("mr(")], [])
+        # Non-P2MR imports are unaffected.
+        assert w.importdescriptors([{"desc": descsum_create(f"tr({root.to_string()}/86h/1h/0h/1/*)"), "timestamp": "now"}])[0]["success"]
+
+        # A wallet holding an mr() descriptor (restored from a backup) must not sign P2MR inputs pre-activation.
+        backup = node0.datadir_path / "t1_44.bak"
+        node0.get_wallet_rpc("t1_44").backupwallet(backup)
+        late.restorewallet("late_t1", backup)
+        wr = late.get_wallet_rpc("late_t1")
+        addr = node0.deriveaddresses(self.mr_desc(wr))[0]
+        late_funder = late.get_wallet_rpc(self.default_wallet_name)
+        txid = late_funder.sendtoaddress(addr, 1)
+        self.gen(1, node=late)
+        vout = [o["n"] for o in late_funder.gettransaction(txid, verbose=True)["decoded"]["vout"] if o["scriptPubKey"].get("address") == addr][0]
+        raw = late.createrawtransaction([{"txid": txid, "vout": vout}], [{late_funder.getnewaddress(): Decimal("0.9")}])
+        res = wr.signrawtransactionwithwallet(raw)
+        assert not res["complete"]
+        assert_equal(res["errors"][0]["error"], R12_ERROR)
+        psbt = wr.walletcreatefundedpsbt(inputs=[{"txid": txid, "vout": vout}], outputs=[{late_funder.getnewaddress(): Decimal("0.5")}],
+                                         options={"add_inputs": False})["psbt"]
+        res = wr.walletprocesspsbt(psbt)
+        assert not res["complete"]
+        dec = late.decodepsbt(res["psbt"])["inputs"][0]
+        assert "mldsa_script_sigs" not in dec and "taproot_script_path_sigs" not in dec
+
+
+if __name__ == '__main__':
+    WalletP2MRHybridTest(__file__).main()

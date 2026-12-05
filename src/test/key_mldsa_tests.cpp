@@ -49,6 +49,11 @@ BOOST_AUTO_TEST_CASE(seed_vectors)
             BOOST_REQUIRE(ck.has_value());
             BOOST_CHECK(ck->GetParamSet() == ps);
             BOOST_CHECK_MESSAGE(ck->GetPubKey() == Unhex(vecs[i]["pk"]), name << " " << i << " pk");
+            // The seed the wallet persists is xi, and it rebuilds the same key pair.
+            BOOST_CHECK(std::ranges::equal(ck->GetSeed(), xi));
+            const auto from_seed{CMLDSAKey::FromSeed(ck->GetSeed(), ps)};
+            BOOST_REQUIRE(from_seed.has_value());
+            BOOST_CHECK(from_seed->GetPubKey() == ck->GetPubKey());
             const uint256 msg{uint256::ONE};
             std::vector<unsigned char> sig;
             BOOST_REQUIRE(ck->Sign(msg, sig));

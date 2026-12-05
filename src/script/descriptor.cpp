@@ -40,7 +40,6 @@
 #include <iterator>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -1879,12 +1878,6 @@ class MLDSAPubkeyProvider
     KeyPath m_path;                        //!< Derived keys only: the all-hardened path below m_root
     std::optional<KeyOriginInfo> m_root_origin; //!< Derived keys only: the origin written before the xprv
     bool m_apostrophe{false};
-    //! Derived key pair, cached after the first derivation (shared by copies, which describe the same key).
-    struct KeyCache {
-        std::mutex mutex;
-        std::shared_ptr<const CMLDSAKey> key;
-    };
-    std::shared_ptr<KeyCache> m_cache{std::make_shared<KeyCache>()};
 
     std::string Name() const { return m_ps == mldsa::ParamSet::MLDSA44 ? "mldsa44" : "mldsa87"; }
     static std::string OriginString(const KeyOriginInfo& info, bool apostrophe)
@@ -1937,20 +1930,18 @@ public:
         return true;
     }
 
-    //! Derive the ML-DSA key pair if the xprv is in arg; nullptr otherwise. Derived once, then cached.
+    //! Derive the ML-DSA key pair if the xprv is in arg; nullptr otherwise. Never cached: the secret lives only as
+    //! long as the returned pointer, so a locked wallet keeps no derived ML-DSA secret in memory.
     std::shared_ptr<const CMLDSAKey> GetPrivKey(const SigningProvider& arg) const
     {
         CExtKey xprv;
         if (!GetRootKey(arg, xprv)) return nullptr;
-        std::lock_guard<std::mutex> lock{m_cache->mutex};
-        if (m_cache->key) return m_cache->key;
         for (uint32_t step : m_path) {
             if (!xprv.Derive(xprv, step)) return nullptr;
         }
         auto key = CMLDSAKey::FromBIP32(xprv.key, m_ps);
         if (!key || key->GetPubKey() != m_pk) return nullptr;
-        m_cache->key = std::make_shared<const CMLDSAKey>(std::move(*key));
-        return m_cache->key;
+        return std::make_shared<const CMLDSAKey>(std::move(*key));
     }
 
     bool HavePrivateKeys(const SigningProvider& arg) const

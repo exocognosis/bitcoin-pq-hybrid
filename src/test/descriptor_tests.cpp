@@ -1851,14 +1851,24 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_key_rules)
     CheckSingleUnparsable("mr(delayed(0144,hybrid(" + MR_EC + ",mldsa44(" + pq44 + "))))", "leading zeros not allowed");
     CheckSingleUnparsable("mr(hybrid_multi(01," + pair(MR_EC, pq44) + "))", "leading zeros not allowed");
 
-    // The derived ML-DSA key is cached across indices.
+    // The ML-DSA key is the same at every index. It is derived per call and never cached (no secret outlives the
+    // returned provider, e.g. after a wallet lock), and its seed rebuilds the same key pair.
     FlatSigningProvider keys, o1, o2;
     auto desc = MrParse("mr(hybrid(" + MR_XPRV + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", keys);
     desc->ExpandPrivate(0, keys, o1);
     desc->ExpandPrivate(1, keys, o2);
     BOOST_REQUIRE_EQUAL(o1.mldsa_keys.size(), 1U);
-    BOOST_CHECK(o1.mldsa_keys.begin()->second == o2.mldsa_keys.begin()->second);
-    // ...but only handed out when the xprv is in the provider.
+    BOOST_REQUIRE_EQUAL(o2.mldsa_keys.size(), 1U);
+    const auto& k1{*o1.mldsa_keys.begin()->second};
+    const auto& k2{*o2.mldsa_keys.begin()->second};
+    BOOST_CHECK(o1.mldsa_keys.begin()->second != o2.mldsa_keys.begin()->second);
+    BOOST_CHECK(k1.GetPubKey() == k2.GetPubKey());
+    BOOST_CHECK(std::ranges::equal(k1.GetSeed(), k2.GetSeed()));
+    const auto rebuilt{CMLDSAKey::FromSeed(k1.GetSeed(), mldsa::ParamSet::MLDSA44)};
+    BOOST_REQUIRE(rebuilt);
+    BOOST_CHECK(rebuilt->GetPubKey() == k1.GetPubKey());
+    BOOST_CHECK(!CMLDSAKey::FromSeed(std::span{k1.GetSeed()}.first(31), mldsa::ParamSet::MLDSA44));
+    // ...and only handed out when the xprv is in the provider.
     FlatSigningProvider o3;
     desc->ExpandPrivate(0, FlatSigningProvider{}, o3);
     BOOST_CHECK(o3.mldsa_keys.empty());

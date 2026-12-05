@@ -1082,6 +1082,9 @@ public:
 
     void TopUpCallback(const std::set<CScript>& spks, ScriptPubKeyMan* spkm) override;
 
+    //! False without a chain (e.g. bitcoin-wallet tool): nothing P2MR is imported or signed then.
+    bool IsMLDSAHybridActive() const override { return m_chain && m_chain->isMLDSAHybridActive(); }
+
     //! Which descriptors GetHDPubKeys() should consider.
     enum class HDKeyFilter {
         Active,    //!< Only active descriptors

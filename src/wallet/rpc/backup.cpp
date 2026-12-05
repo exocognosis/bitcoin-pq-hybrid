@@ -165,6 +165,10 @@ static UniValue ProcessDescriptorImport(CWallet& wallet, const UniValue& data, c
         if (parsed_descs.empty()) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, error);
         }
+        // Before activation P2MR outputs are anyone-can-spend: never hand out mr() addresses then.
+        if (parsed_descs.at(0)->ToString().starts_with("mr(") && !wallet.IsMLDSAHybridActive()) {
+            throw JSONRPCError(RPC_WALLET_ERROR, P2MR_HYBRID_INACTIVE_ERROR);
+        }
         std::optional<bool> internal;
         if (data.exists("internal")) {
             if (parsed_descs.size() > 1) {

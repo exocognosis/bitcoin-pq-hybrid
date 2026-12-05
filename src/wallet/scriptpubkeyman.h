@@ -55,7 +55,12 @@ public:
     virtual bool IsLocked() const = 0;
     //! Callback function for after TopUp completes containing any scripts that were added by a SPKMan
     virtual void TopUpCallback(const std::set<CScript>&, ScriptPubKeyMan*) = 0;
+    //! Whether hybrid ML-DSA P2MR spends are valid in the next block (before that, P2MR outputs are anyone-can-spend).
+    virtual bool IsMLDSAHybridActive() const = 0;
 };
+
+//! Refusal for mr() descriptors (import) and P2MR inputs (signing) before the MLDSA_HYBRID deployment is active.
+inline const std::string P2MR_HYBRID_INACTIVE_ERROR{"P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active"};
 
 //! Constant representing an unknown spkm creation time
 inline constexpr int64_t UNKNOWN_TIME = std::numeric_limits<int64_t>::max();
@@ -167,6 +172,12 @@ inline const std::unordered_set<OutputType> LEGACY_OUTPUT_TYPES {
 
 using KeyMap = std::map<CKeyID, CKey>;
 using CryptedKeyMap = std::map<CKeyID, std::pair<CPubKey, std::vector<unsigned char>>>;
+//! ML-DSA KeyGen seeds xi by SHA256(pq_pk): (parameter-set byte, xi) and (parameter-set byte, encrypted xi).
+using MLDSASeedMap = std::map<uint256, std::pair<uint8_t, CKeyingMaterial>>;
+using CryptedMLDSASeedMap = std::map<uint256, std::pair<uint8_t, std::vector<unsigned char>>>;
+
+//! ML-DSA parameter set of a parameter-set byte (MLDSA_PARAM_BYTE_44/87); nullopt for any other value.
+std::optional<mldsa::ParamSet> MLDSAParamSetFromByte(uint8_t param);
 
 // Manages the minimum data needed to load and migrate a legacy wallet.
 class LegacyDataSPKM : public ScriptPubKeyMan, public FillableSigningProvider
@@ -282,6 +293,11 @@ private:
     KeyMap m_map_keys GUARDED_BY(cs_desc_man);
     CryptedKeyMap m_map_crypted_keys GUARDED_BY(cs_desc_man);
 
+    //! ML-DSA KeyGen seeds of the descriptor's ML-DSA keys. The public descriptor only holds [origin]hex ML-DSA keys,
+    //! so these records are what lets the wallet sign after a reload. Encrypted like m_map_crypted_keys.
+    MLDSASeedMap m_map_mldsa_seeds GUARDED_BY(cs_desc_man);
+    CryptedMLDSASeedMap m_map_crypted_mldsa_seeds GUARDED_BY(cs_desc_man);
+
     //! keeps track of whether Unlock has run a thorough check before
     bool m_decryption_thoroughly_checked = false;
 
@@ -306,6 +322,13 @@ private:
     bool AddDescriptorKeyWithDB(WalletBatch& batch, const CKey& key, const CPubKey &pubkey) EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
 
     KeyMap GetKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
+
+    //! Store the seed of key (plaintext, or encrypted when the wallet is encrypted). False on failure.
+    bool AddMLDSASeedWithDB(WalletBatch& batch, const CMLDSAKey& key) EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
+    //! Store the seeds of every ML-DSA key desc derives from the private keys in provider.
+    void AddMLDSASeedsFromDescriptor(WalletBatch& batch, const Descriptor& desc, const FlatSigningProvider& provider) EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
+    //! Rebuild the ML-DSA keys from the stored seeds into out.mldsa_keys (nothing while the wallet is locked).
+    void AddMLDSAKeys(FlatSigningProvider& out) const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
 
     // Cached FlatSigningProviders to avoid regenerating them each time they are needed.
     mutable std::map<int32_t, FlatSigningProvider> m_map_signing_providers;
@@ -340,6 +363,8 @@ protected:
 
 public:
     static std::unique_ptr<DescriptorScriptPubKeyMan> LoadFromStorage(WalletStorage& storage, const uint256& id, WalletDescriptor& descriptor, int64_t keypool_size, const KeyMap& keys, const CryptedKeyMap& ckeys);
+    //! Load the ML-DSA seed records (at most one of the maps may be non-empty). Throws std::runtime_error on corruption.
+    void LoadMLDSASeeds(const MLDSASeedMap& seeds, const CryptedMLDSASeedMap& cseeds);
     static std::unique_ptr<DescriptorScriptPubKeyMan> CreateFromImport(WalletStorage& storage, WalletDescriptor& descriptor, int64_t keypool_size, const FlatSigningProvider& provider);
     static std::unique_ptr<DescriptorScriptPubKeyMan> CreateFromMigration(WalletStorage& storage, WalletBatch& batch, WalletDescriptor& descriptor, int64_t keypool_size, const FlatSigningProvider& provider);
     static std::unique_ptr<DescriptorScriptPubKeyMan> GenerateNewSingleSig(WalletStorage& storage, WalletBatch& batch, int64_t keypool_size, const CExtKey& master_key, OutputType addr_type, bool internal);

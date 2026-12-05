@@ -5,8 +5,10 @@
 #include <wallet/scriptpubkeyman.h>
 
 #include <coins.h>
+#include <crypto/sha256.h>
 #include <hash.h>
 #include <key_io.h>
+#include <key_mldsa.h>
 #include <node/types.h>
 #include <outputtype.h>
 #include <script/descriptor.h>
@@ -830,12 +832,37 @@ bool LegacyDataSPKM::DeleteRecordsWithDB(WalletBatch& batch)
     return batch.EraseRecords(DBKeys::LEGACY_TYPES);
 }
 
+std::optional<mldsa::ParamSet> MLDSAParamSetFromByte(uint8_t param)
+{
+    if (param == MLDSA_PARAM_BYTE_44) return mldsa::ParamSet::MLDSA44;
+    if (param == MLDSA_PARAM_BYTE_87) return mldsa::ParamSet::MLDSA87;
+    return std::nullopt;
+}
+
+static uint256 MLDSAPubKeyHash(const CMLDSAKey& key)
+{
+    uint256 hash;
+    CSHA256().Write(key.GetPubKey().data(), key.GetPubKey().size()).Finalize(hash.begin());
+    return hash;
+}
+
+//! The key pair of a stored seed, if it really is the seed of the key hashing to pk_hash.
+static std::optional<CMLDSAKey> MLDSAKeyFromSeed(const uint256& pk_hash, uint8_t param, std::span<const unsigned char> seed)
+{
+    const auto ps{MLDSAParamSetFromByte(param)};
+    if (!ps) return std::nullopt;
+    auto key{CMLDSAKey::FromSeed(seed, *ps)};
+    if (!key || MLDSAPubKeyHash(*key) != pk_hash) return std::nullopt;
+    return key;
+}
+
 std::unique_ptr<DescriptorScriptPubKeyMan> DescriptorScriptPubKeyMan::CreateFromImport(WalletStorage& storage, WalletDescriptor& descriptor, int64_t keypool_size, const FlatSigningProvider& provider)
 {
     auto spkm = std::unique_ptr<DescriptorScriptPubKeyMan>(new DescriptorScriptPubKeyMan(storage, descriptor, keypool_size));
     LOCK(spkm->cs_desc_man);
     WalletBatch batch(storage.GetDatabase());
     spkm->UpdateWithSigningProvider(batch, provider);
+    spkm->AddMLDSASeedsFromDescriptor(batch, *descriptor.descriptor, provider);
     return spkm;
 }
 
@@ -864,6 +891,21 @@ DescriptorScriptPubKeyMan::DescriptorScriptPubKeyMan(WalletStorage& storage, con
 std::unique_ptr<DescriptorScriptPubKeyMan> DescriptorScriptPubKeyMan::LoadFromStorage(WalletStorage& storage, const uint256& id, WalletDescriptor& descriptor, int64_t keypool_size, const KeyMap& keys, const CryptedKeyMap& ckeys)
 {
     return std::unique_ptr<DescriptorScriptPubKeyMan>(new DescriptorScriptPubKeyMan(storage, id, descriptor, keypool_size, keys, ckeys));
+}
+
+void DescriptorScriptPubKeyMan::LoadMLDSASeeds(const MLDSASeedMap& seeds, const CryptedMLDSASeedMap& cseeds)
+{
+    LOCK(cs_desc_man);
+    if ((!seeds.empty() && (!cseeds.empty() || !m_map_crypted_keys.empty())) || (!cseeds.empty() && !m_map_keys.empty())) {
+        throw std::runtime_error("Wallet contains both unencrypted and encrypted keys");
+    }
+    for (const auto& [pk_hash, entry] : seeds) {
+        if (!MLDSAKeyFromSeed(pk_hash, entry.first, entry.second)) {
+            throw std::runtime_error("Error reading wallet database: descriptor ML-DSA seed corrupt");
+        }
+    }
+    m_map_mldsa_seeds = seeds;
+    m_map_crypted_mldsa_seeds = cseeds;
 }
 
 std::unique_ptr<DescriptorScriptPubKeyMan> DescriptorScriptPubKeyMan::GenerateNewSingleSig(WalletStorage& storage, WalletBatch& batch, int64_t keypool_size, const CExtKey& master_key, OutputType addr_type, bool internal)
@@ -979,11 +1021,11 @@ bool DescriptorScriptPubKeyMan::IsMine(const CScript& script) const
 bool DescriptorScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master_key)
 {
     LOCK(cs_desc_man);
-    if (!m_map_keys.empty()) {
+    if (!m_map_keys.empty() || !m_map_mldsa_seeds.empty()) {
         return false;
     }
 
-    bool keyPass = m_map_crypted_keys.empty(); // Always pass when there are no encrypted keys
+    bool keyPass = m_map_crypted_keys.empty() && m_map_crypted_mldsa_seeds.empty(); // Always pass when there are no encrypted keys
     bool keyFail = false;
     for (const auto& mi : m_map_crypted_keys) {
         const CPubKey &pubkey = mi.second.first;
@@ -996,6 +1038,16 @@ bool DescriptorScriptPubKeyMan::CheckDecryptionKey(const CKeyingMaterial& master
         keyPass = true;
         if (m_decryption_thoroughly_checked)
             break;
+    }
+    for (const auto& [pk_hash, entry] : m_map_crypted_mldsa_seeds) {
+        if (keyFail) break;
+        CKeyingMaterial seed;
+        if (!DecryptSecret(master_key, entry.second, pk_hash, seed) || !MLDSAKeyFromSeed(pk_hash, entry.first, seed)) {
+            keyFail = true;
+            break;
+        }
+        keyPass = true;
+        if (m_decryption_thoroughly_checked) break;
     }
     if (keyPass && keyFail) {
         LogWarning("The wallet is probably corrupted: Some keys decrypt but not all.");
@@ -1028,6 +1080,19 @@ bool DescriptorScriptPubKeyMan::Encrypt(const CKeyingMaterial& master_key, Walle
         batch->WriteCryptedDescriptorKey(GetID(), pubkey, crypted_secret);
     }
     m_map_keys.clear();
+
+    for (const auto& [pk_hash, entry] : m_map_mldsa_seeds) {
+        std::vector<unsigned char> crypted_secret;
+        if (!EncryptSecret(master_key, entry.second, pk_hash, crypted_secret)) {
+            return false;
+        }
+        m_map_crypted_mldsa_seeds[pk_hash] = std::make_pair(entry.first, crypted_secret);
+        // Also erases the plaintext record
+        if (!batch->WriteCryptedDescriptorMLDSASeed(GetID(), pk_hash, entry.first, crypted_secret)) {
+            return false;
+        }
+    }
+    m_map_mldsa_seeds.clear();
     return true;
 }
 
@@ -1229,6 +1294,77 @@ bool DescriptorScriptPubKeyMan::AddDescriptorKeyWithDB(WalletBatch& batch, const
     }
 }
 
+bool DescriptorScriptPubKeyMan::AddMLDSASeedWithDB(WalletBatch& batch, const CMLDSAKey& key)
+{
+    AssertLockHeld(cs_desc_man);
+    assert(!m_storage.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS));
+
+    const uint256 pk_hash{MLDSAPubKeyHash(key)};
+    if (m_map_mldsa_seeds.contains(pk_hash) || m_map_crypted_mldsa_seeds.contains(pk_hash)) {
+        return true;
+    }
+    if (key.GetSeed().size() != 32) return false;
+    const uint8_t param{key.GetParamSet() == mldsa::ParamSet::MLDSA44 ? MLDSA_PARAM_BYTE_44 : MLDSA_PARAM_BYTE_87};
+    CKeyingMaterial seed{key.GetSeed().begin(), key.GetSeed().end()};
+
+    if (m_storage.HasEncryptionKeys()) {
+        if (m_storage.IsLocked()) {
+            return false;
+        }
+        std::vector<unsigned char> crypted_secret;
+        if (!m_storage.WithEncryptionKey([&](const CKeyingMaterial& encryption_key) {
+                return EncryptSecret(encryption_key, seed, pk_hash, crypted_secret);
+            })) {
+            return false;
+        }
+        m_map_crypted_mldsa_seeds[pk_hash] = std::make_pair(param, crypted_secret);
+        return batch.WriteCryptedDescriptorMLDSASeed(GetID(), pk_hash, param, crypted_secret);
+    }
+    m_map_mldsa_seeds[pk_hash] = std::make_pair(param, seed);
+    return batch.WriteDescriptorMLDSASeed(GetID(), pk_hash, param, seed);
+}
+
+void DescriptorScriptPubKeyMan::AddMLDSASeedsFromDescriptor(WalletBatch& batch, const Descriptor& desc, const FlatSigningProvider& provider)
+{
+    AssertLockHeld(cs_desc_man);
+    if (m_storage.IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS)) return;
+    // ML-DSA keys are never ranged, so position 0 yields all of them.
+    FlatSigningProvider out;
+    desc.ExpandPrivate(0, provider, out);
+    for (const auto& [_, key] : out.mldsa_keys) {
+        if (!key || !AddMLDSASeedWithDB(batch, *key)) {
+            throw std::runtime_error(std::string(__func__) + ": writing descriptor ML-DSA seed failed");
+        }
+    }
+}
+
+void DescriptorScriptPubKeyMan::AddMLDSAKeys(FlatSigningProvider& out) const
+{
+    AssertLockHeld(cs_desc_man);
+    const auto add{[&](const uint256& pk_hash, uint8_t param, std::span<const unsigned char> seed) {
+        if (out.mldsa_keys.contains(pk_hash)) return;
+        if (auto key{MLDSAKeyFromSeed(pk_hash, param, seed)}) {
+            out.mldsa_keys.emplace(pk_hash, std::make_shared<const CMLDSAKey>(std::move(*key)));
+        }
+    }};
+    if (m_storage.HasEncryptionKeys()) {
+        // A locked wallet exposes no ML-DSA secret.
+        if (m_storage.IsLocked()) return;
+        for (const auto& [pk_hash, entry] : m_map_crypted_mldsa_seeds) {
+            CKeyingMaterial seed;
+            if (m_storage.WithEncryptionKey([&](const CKeyingMaterial& encryption_key) {
+                    return DecryptSecret(encryption_key, entry.second, pk_hash, seed);
+                })) {
+                add(pk_hash, entry.first, seed);
+            }
+        }
+        return;
+    }
+    for (const auto& [pk_hash, entry] : m_map_mldsa_seeds) {
+        add(pk_hash, entry.first, entry.second);
+    }
+}
+
 bool DescriptorScriptPubKeyMan::IsHDEnabled() const
 {
     LOCK(cs_desc_man);
@@ -1248,7 +1384,7 @@ bool DescriptorScriptPubKeyMan::CanGetAddresses(bool internal) const
 bool DescriptorScriptPubKeyMan::HavePrivateKeys() const
 {
     LOCK(cs_desc_man);
-    return m_map_keys.size() > 0 || m_map_crypted_keys.size() > 0;
+    return m_map_keys.size() > 0 || m_map_crypted_keys.size() > 0 || !m_map_mldsa_seeds.empty() || !m_map_crypted_mldsa_seeds.empty();
 }
 
 bool DescriptorScriptPubKeyMan::HaveCryptedKeys() const
@@ -1322,9 +1458,15 @@ std::unique_ptr<FlatSigningProvider> DescriptorScriptPubKeyMan::GetSigningProvid
     }
 
     if (HavePrivateKeys() && include_private) {
+        // Before MLDSA_HYBRID is active P2MR outputs are anyone-can-spend: never sign them (see CWallet::SignTransaction).
+        if (!out_keys->p2mr_spends.empty() && !m_storage.IsMLDSAHybridActive()) {
+            return out_keys;
+        }
         FlatSigningProvider master_provider;
         master_provider.keys = GetKeys();
         m_wallet_descriptor.descriptor->ExpandPrivate(index, master_provider, *out_keys);
+        // The public descriptor holds ML-DSA keys as [origin]hex: their secrets come from the stored seeds.
+        AddMLDSAKeys(*out_keys);
 
         // Always include musig_secnonces as this descriptor may have a participant private key
         // but not a musig() descriptor
@@ -1636,6 +1778,8 @@ util::Result<void> DescriptorScriptPubKeyMan::UpdateWalletDescriptor(WalletDescr
 
     WalletBatch batch(m_storage.GetDatabase());
     UpdateWithSigningProvider(batch, provider);
+    // The incoming descriptor, not m_wallet_descriptor: after a reload the latter only has [origin]hex ML-DSA keys.
+    AddMLDSASeedsFromDescriptor(batch, *descriptor.descriptor, provider);
     NotifyFirstKeyTimeChanged(this, m_wallet_descriptor.creation_time);
     return {};
 }
