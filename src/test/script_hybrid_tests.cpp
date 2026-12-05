@@ -5,8 +5,11 @@
 // Hybrid tapscript (leaf version 0xc4, P2MR only): element-size limits, the large-element fence and the
 // ML-DSA signature opcodes.
 
+#include <addresstype.h>
+#include <core_io.h>
 #include <crypto/mldsa.h>
 #include <key.h>
+#include <key_io.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/interpreter.h>
@@ -15,13 +18,21 @@
 #include <script/sigcache.h>
 #include <script/signingprovider.h>
 #include <serialize.h>
+#include <test/data/hybrid_mldsa_vectors.json.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
+#include <univalue.h>
+#include <util/strencodings.h>
 
 #include <boost/test/unit_test.hpp>
 
 #include <array>
+#include <map>
+#include <string>
 #include <vector>
+
+// Defined in transaction_tests.cpp.
+script_verify_flags ParseScriptFlags(std::string strFlags);
 
 namespace {
 
@@ -659,6 +670,161 @@ BOOST_AUTO_TEST_CASE(mldsa_sigcache_domain)
     // A cached ML-DSA result validates again through a non-storing checker.
     const CachingTransactionSignatureChecker reading{&tx, 0, s.prevout.nValue, /*storeIn=*/false, cache, txdata};
     BOOST_CHECK(VerifyScript(tx.vin[0].scriptSig, s.prevout.scriptPubKey, &tx.vin[0].scriptWitness, HYBRID_FLAGS, reading, &err));
+}
+
+namespace {
+//! Script errors named in src/test/data/hybrid_mldsa_vectors.json (SCRIPT_ERR_ prefix dropped).
+ScriptError ParseVectorError(const std::string& name)
+{
+    static const std::map<std::string, ScriptError> errors{
+        {"OK", SCRIPT_ERR_OK},
+        {"EVAL_FALSE", SCRIPT_ERR_EVAL_FALSE},
+        {"CHECKSIGVERIFY", SCRIPT_ERR_CHECKSIGVERIFY},
+        {"UNSATISFIED_LOCKTIME", SCRIPT_ERR_UNSATISFIED_LOCKTIME},
+        {"SCHNORR_SIG", SCRIPT_ERR_SCHNORR_SIG},
+        {"TAPSCRIPT_VALIDATION_WEIGHT", SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT},
+        {"DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM", SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM},
+        {"DISCOURAGE_UPGRADABLE_PUBKEYTYPE", SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE},
+        {"HYBRID_LARGE_ELEMENT", SCRIPT_ERR_HYBRID_LARGE_ELEMENT},
+        {"HYBRID_ELEMENT_SIZE", SCRIPT_ERR_HYBRID_ELEMENT_SIZE},
+        {"MLDSA_SIG_SIZE", SCRIPT_ERR_MLDSA_SIG_SIZE},
+        {"MLDSA_SIG_HASHTYPE", SCRIPT_ERR_MLDSA_SIG_HASHTYPE},
+        {"MLDSA_SIG", SCRIPT_ERR_MLDSA_SIG},
+        {"MLDSA_PUBKEY_EMPTY", SCRIPT_ERR_MLDSA_PUBKEY_EMPTY},
+        {"HYBRID_SIGHASH_TYPE", SCRIPT_ERR_HYBRID_SIGHASH_TYPE},
+    };
+    const auto it{errors.find(name)};
+    BOOST_REQUIRE_MESSAGE(it != errors.end(), "unknown script error name " << name);
+    return it->second;
+}
+
+CMutableTransaction ParseVectorTx(const UniValue& v)
+{
+    CMutableTransaction mtx;
+    BOOST_REQUIRE(DecodeHexTx(mtx, v["tx"].get_str()));
+    return mtx;
+}
+
+std::vector<CTxOut> ParseVectorPrevouts(const UniValue& v)
+{
+    std::vector<CTxOut> prevouts;
+    for (const UniValue& p : v["prevouts"].getValues()) {
+        const auto spk{ParseHex(p["scriptPubKey"].get_str())};
+        prevouts.emplace_back(p["amount"].getInt<int64_t>(), CScript(spk.begin(), spk.end()));
+    }
+    return prevouts;
+}
+
+CScript HexScript(const std::string& hex)
+{
+    const auto bytes{ParseHex(hex)};
+    return CScript(bytes.begin(), bytes.end());
+}
+
+struct RegTestBasicSetup : public BasicTestingSetup {
+    RegTestBasicSetup() : BasicTestingSetup{ChainType::REGTEST} {}
+};
+} // namespace
+
+BOOST_FIXTURE_TEST_CASE(hybrid_vectors, RegTestBasicSetup)
+{
+    // Deterministic vectors from contrib/hybrid-vectors/generate.py (Python reference: test_framework/{mldsa,hybrid,
+    // hybrid_spend}.py), replayed against the C++ interpreter.
+    UniValue vectors;
+    BOOST_REQUIRE(vectors.read(json_tests::hybrid_mldsa_vectors));
+
+    // Constants.
+    const UniValue& c{vectors["constants"]};
+    BOOST_CHECK_EQUAL(c["leaf_version_hybrid"].getInt<int>(), LEAF_VERSION_HYBRID);
+    BOOST_CHECK_EQUAL(c["mldsa_key_version"].getInt<int>(), MLDSA_KEY_VERSION);
+    BOOST_CHECK_EQUAL(c["op_checksig_mldsa"].getInt<int>(), OP_CHECKSIG_MLDSA);
+    BOOST_CHECK_EQUAL(c["op_checksigadd_mldsa"].getInt<int>(), OP_CHECKSIGADD_MLDSA);
+    BOOST_CHECK_EQUAL(c["max_hybrid_element_size"].getInt<unsigned>(), MAX_HYBRID_ELEMENT_SIZE);
+    BOOST_CHECK_EQUAL(c["mldsa_context"].get_str(), std::string{mldsa::MLDSA_CONTEXT});
+    BOOST_CHECK_EQUAL(c["mldsa44"]["pubkey_size"].getInt<size_t>(), mldsa::MLDSA44_PUBKEY_SIZE);
+    BOOST_CHECK_EQUAL(c["mldsa44"]["sig_size"].getInt<size_t>(), mldsa::MLDSA44_SIG_SIZE);
+    BOOST_CHECK_EQUAL(c["mldsa44"]["validation_weight"].getInt<int64_t>(), VALIDATION_WEIGHT_PER_MLDSA44_SIGOP);
+    BOOST_CHECK_EQUAL(c["mldsa87"]["pubkey_size"].getInt<size_t>(), mldsa::MLDSA87_PUBKEY_SIZE);
+    BOOST_CHECK_EQUAL(c["mldsa87"]["sig_size"].getInt<size_t>(), mldsa::MLDSA87_SIG_SIZE);
+    BOOST_CHECK_EQUAL(c["mldsa87"]["validation_weight"].getInt<int64_t>(), VALIDATION_WEIGHT_PER_MLDSA87_SIGOP);
+    const UniValue& sib{c["unspendable_sibling"]};
+    BOOST_CHECK_EQUAL(sib["leaf_version"].getInt<int>(), TAPROOT_LEAF_TAPSCRIPT);
+    BOOST_CHECK(HexScript(sib["script"].get_str()) == CScript() << OP_RETURN);
+    const uint256 sibling_hash{ComputeTapleafHash(TAPROOT_LEAF_TAPSCRIPT, CScript() << OP_RETURN)};
+    BOOST_CHECK_EQUAL(HexStr(sibling_hash), sib["leaf_hash"].get_str());
+
+    // Signature hashes (BIP 342 message with key_version 0x00 for Schnorr, 0x02 for ML-DSA).
+    size_t n_sighash{0};
+    for (const UniValue& v : vectors["sighash"].getValues()) {
+        const CTransaction tx{ParseVectorTx(v)};
+        const auto prevouts{ParseVectorPrevouts(v)};
+        PrecomputedTransactionData txdata;
+        txdata.Init(tx, std::vector<CTxOut>{prevouts});
+        ScriptExecutionData execdata;
+        execdata.m_annex_init = true;
+        execdata.m_annex_present = false;
+        execdata.m_tapleaf_hash_init = true;
+        execdata.m_tapleaf_hash = ComputeTapleafHash(v["leaf_version"].getInt<int>(), HexScript(v["leaf_script"].get_str()));
+        execdata.m_codeseparator_pos_init = true;
+        execdata.m_codeseparator_pos = v["codeseparator_pos"].getInt<uint32_t>();
+        uint256 sighash;
+        BOOST_REQUIRE(SignatureHashSchnorr(sighash, execdata, tx, v["input_index"].getInt<uint32_t>(), v["hash_type"].getInt<int>(),
+                                           SigVersion::HYBRID_TAPSCRIPT, txdata, MissingDataBehavior::FAIL, v["key_version"].getInt<int>()));
+        BOOST_CHECK_EQUAL(HexStr(sighash), v["sighash"].get_str());
+        ++n_sighash;
+    }
+    BOOST_CHECK_GE(n_sighash, 2U);
+
+    // Templates: leaf hashes, Merkle root, scriptPubKey, regtest address. Always depth 1 (two leaves).
+    for (const UniValue& t : vectors["templates"].getValues()) {
+        const auto& leaves{t["leaves"].getValues()};
+        BOOST_REQUIRE_EQUAL(leaves.size(), 2U);
+        std::vector<uint256> hashes;
+        for (const UniValue& l : leaves) {
+            const uint256 h{ComputeTapleafHash(l["leaf_version"].getInt<int>(), HexScript(l["script"].get_str()))};
+            BOOST_CHECK_EQUAL(HexStr(h), l["leaf_hash"].get_str());
+            hashes.push_back(h);
+        }
+        const uint256 root{ComputeTapbranchHash(hashes[0], hashes[1])};
+        BOOST_CHECK_EQUAL(HexStr(root), t["merkle_root"].get_str());
+        for (size_t i{0}; i < 2; ++i) {
+            // Control block = (leaf version | 1) || sibling leaf hash; it must commit to the root.
+            const auto control{ParseHex(leaves[i]["control_block"].get_str())};
+            BOOST_REQUIRE_EQUAL(control.size(), P2MR_CONTROL_BASE_SIZE + P2MR_CONTROL_NODE_SIZE);
+            BOOST_CHECK_EQUAL(control[0], leaves[i]["leaf_version"].getInt<int>() | 1);
+            BOOST_CHECK(VerifyP2MRCommitment(control, std::span<const unsigned char>{root.begin(), root.end()}, hashes[i]));
+        }
+        const CScript spk{CScript() << OP_2 << ToByteVector(root)};
+        BOOST_CHECK_EQUAL(HexStr(spk), t["scriptPubKey"].get_str());
+        const std::string address{t["address_regtest"].get_str()};
+        BOOST_CHECK_EQUAL(EncodeDestination(WitnessV2P2MR{root}), address);
+        BOOST_CHECK(GetScriptForDestination(DecodeDestination(address)) == spk);
+        BOOST_CHECK(address.starts_with("bcrt1z"));
+    }
+
+    // Spends: every (flags, expected error) check.
+    size_t n_checks{0};
+    for (const UniValue& v : vectors["spends"].getValues()) {
+        const std::string id{v["id"].get_str()};
+        const CTransaction tx{ParseVectorTx(v)};
+        const auto prevouts{ParseVectorPrevouts(v)};
+        const unsigned int in{v["input_index"].getInt<unsigned int>()};
+        BOOST_REQUIRE_LT(in, tx.vin.size());
+        PrecomputedTransactionData txdata;
+        txdata.Init(tx, std::vector<CTxOut>{prevouts});
+        const TransactionSignatureChecker checker{&tx, in, prevouts[in].nValue, txdata, MissingDataBehavior::FAIL};
+        for (const UniValue& check : v["checks"].getValues()) {
+            const script_verify_flags flags{ParseScriptFlags(check["flags"].get_str())};
+            const ScriptError expected{ParseVectorError(check["expected"].get_str())};
+            ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
+            const bool ok{VerifyScript(tx.vin[in].scriptSig, prevouts[in].scriptPubKey, &tx.vin[in].scriptWitness, flags, checker, &err)};
+            BOOST_CHECK_EQUAL(ok, err == SCRIPT_ERR_OK);
+            BOOST_CHECK_MESSAGE(err == expected, id << " [" << check["flags"].get_str() << "]: got " << ScriptErrorString(err)
+                                                    << ", want " << ScriptErrorString(expected));
+            ++n_checks;
+        }
+    }
+    BOOST_CHECK_GE(n_checks, vectors["spends"].size());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

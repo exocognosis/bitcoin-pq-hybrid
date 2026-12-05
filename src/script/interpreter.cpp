@@ -2099,7 +2099,7 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
                 return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
             }
             // New opcodes will be listed here. May use a different sigversion to modify existing opcodes.
-            // In hybrid tapscript (leaf version 0xc4), OP_SUCCESS187/192 are OP_CHECKSIG_MLDSA/OP_CHECKSIGADD_MLDSA.
+            // In hybrid tapscript (leaf version 0xc4), OP_SUCCESS191/192 (0xbf/0xc0) are OP_CHECKSIG_MLDSA/OP_CHECKSIGADD_MLDSA.
             const bool is_mldsa_opcode{sigversion == SigVersion::HYBRID_TAPSCRIPT && (opcode == OP_CHECKSIG_MLDSA || opcode == OP_CHECKSIGADD_MLDSA)};
             if (IsOpSuccess(opcode) && !is_mldsa_opcode) {
                 if (flags & SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS) {
