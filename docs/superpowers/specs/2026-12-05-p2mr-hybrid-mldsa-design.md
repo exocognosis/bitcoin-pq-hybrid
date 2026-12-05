@@ -59,7 +59,7 @@ Delivered as a fork of Bitcoin Core, running on regtest and a custom signet only
 
 ## 5. Design
 
-### 5.1 New leaf version: "hybrid tapscript" `0xc2`
+### 5.1 New leaf version: "hybrid tapscript" `0xc4`
 
 Valid only inside P2MR outputs. Semantics = BIP-342 tapscript, with these changes:
 - **Large elements, tightly fenced.** Pushes and initial witness stack items may be up to **4,700 bytes** (fits ML-DSA-87 sig + sighash byte). An element larger than 520 bytes ("large element") may only be:
@@ -68,8 +68,8 @@ Valid only inside P2MR outputs. Semantics = BIP-342 tapscript, with these change
   - measured with `OP_SIZE`.
   Any other opcode that reads or copies a large element (`OP_DUP`, `OP_PICK`, `OP_SHA256`, `OP_EQUAL`, …) fails the script. This stops cheap hashing and stack-blowup attacks: a large element can be hashed or duplicated zero times.
 - Two `OP_SUCCESSx` codepoints become:
-  - `0xbb` → `OP_CHECKSIG_MLDSA`
-  - `0xbc` → `OP_CHECKSIGADD_MLDSA`
+  - `0xbf` → `OP_CHECKSIG_MLDSA`
+  - `0xc0` → `OP_CHECKSIGADD_MLDSA`
 - All other tapscript rules (including `OP_CHECKSIG`/`OP_CHECKSIGADD` for Schnorr, remaining `OP_SUCCESSx`) unchanged.
 
 *Call (mine):* new leaf version rather than raising limits in `0xc0` — the only soft-fork-safe way past the 520-byte cap, and it confines the change to P2MR so nobody uses ML-DSA under P2TR believing it is quantum-safe.
@@ -87,14 +87,14 @@ Mirror BIP-342 `OP_CHECKSIG` / `OP_CHECKSIGADD`:
 
 `OP_CHECKSIGADD_MLDSA`: pop `pubkey`, `n`, `sig`; same checks; push `n+1` on valid non-empty sig, `n` on empty sig.
 
-**Message signed:** BIP-342 tapscript signature message (BIP-341 `SigMsg` with `ext_flag = 1`, tapleaf hash, codesep position) as adapted for P2MR by BIP-360, with `key_version = 0x01` (binds the signature to the ML-DSA scheme; Schnorr keeps `0x00`). Sighash type byte rules identical to BIP-342.
+**Message signed:** BIP-342 tapscript signature message (BIP-341 `SigMsg` with `ext_flag = 1`, tapleaf hash, codesep position) as adapted for P2MR by BIP-360, with `key_version = 0x02` (binds the signature to the ML-DSA scheme; Schnorr keeps `0x00`). Sighash type byte rules identical to BIP-342.
 
 **ML-DSA call:** FIPS 204 **pure** ML-DSA.Verify(pk, M = 32-byte sighash, ctx = `"BTC/P2MR/MLDSA/v1"`). Both hedged and deterministic signing produce valid signatures. Pure mode over a 32-byte message works with PKCS#11 v3.2 HSMs without custom firmware.
 
 **Validation-weight budget:** reuse BIP-342's budget (50 + witness size). Each executed ML-DSA check with non-empty sig deducts a fixed cost. Initial proposal: 1,000 (44) / 2,000 (87); builder confirms by benchmark (portable build, no AVX2) so a block of worst-case ML-DSA spends validates no slower than a block of worst-case Schnorr spends. The signature's own bytes (≥2,420) pay into the budget, so a normal spend always fits.
 *Call (mine):* if benchmarks miss the target, raise the per-check cost (up to the signature's own byte length, so a lone signature always still fits). Only if that still fails, drop ML-DSA-87 from this version. The project does not stop on this.
 
-**Sighash coverage:** a hybrid spend is only as strong as its weakest signature's coverage. If the ML-DSA signature used `SIGHASH_NONE`, a quantum attacker who forged the Schnorr half could redirect outputs. So templates, descriptors and the wallet produce only `SIGHASH_DEFAULT`/`SIGHASH_ALL` for both signatures, and policy (§5.4) rejects anything else in `0xc2` leaves. Consensus stays general.
+**Sighash coverage:** a hybrid spend is only as strong as its weakest signature's coverage. If the ML-DSA signature used `SIGHASH_NONE`, a quantum attacker who forged the Schnorr half could redirect outputs. So templates, descriptors and the wallet produce only `SIGHASH_DEFAULT`/`SIGHASH_ALL` for both signatures, and policy (§5.4) rejects anything else in `0xc4` leaves. Consensus stays general.
 
 ### 5.3 Standard templates
 
@@ -111,9 +111,9 @@ The opcodes are general at consensus level; the **hybrid requirement is enforced
 
 ### 5.4 Policy (mempool)
 
-- Bitcoin Core's 80-byte tapscript witness-item rule (`MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE`) is replaced for `0xc2` leaves: a witness item over 80 bytes is standard only if its length is an ML-DSA signature length (2420/2421, 4627/4628). A script push over 80 bytes is standard only if it is an ML-DSA pubkey (1312/2592). Nothing else large is relayed.
+- Bitcoin Core's 80-byte tapscript witness-item rule (`MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE`) is replaced for `0xc4` leaves: a witness item over 80 bytes is standard only if its length is an ML-DSA signature length (2420/2421, 4627/4628). A script push over 80 bytes is standard only if it is an ML-DSA pubkey (1312/2592). Nothing else large is relayed.
 - Every ML-DSA pubkey must be 1312 or 2592 B; unknown-length pubkeys and remaining `OP_SUCCESSx` stay non-standard.
-- Schnorr and ML-DSA signatures in `0xc2` leaves must use `SIGHASH_DEFAULT` or `SIGHASH_ALL`.
+- Schnorr and ML-DSA signatures in `0xc4` leaves must use `SIGHASH_DEFAULT` or `SIGHASH_ALL`.
 - Standard templates are not required by policy (users may write other scripts), but wallet/descriptor tooling only produces T1–T3.
 
 ### 5.5 Key derivation and deposit addresses
@@ -134,7 +134,7 @@ ML-DSA is stateless, so key reuse is safe. Cost: spends from the same account ar
 ### 5.6 Wallet and tooling
 
 - **Descriptors:** `mr(...)` for P2MR if BIP-360 doesn't define one; fragments `mldsa(KEY)`, `hybrid(EC, PQ)`, `hybrid_multi(k, EC…, PQ…)`, and recovery trees via the normal tree syntax. PQ KEY = hex pubkey or key origin `[fp/path]` + param set.
-- **PSBT:** new input/output fields for ML-DSA pubkey derivation, ML-DSA partial signatures (keyed by leaf hash + pubkey hash), and leaf version `0xc2` scripts.
+- **PSBT:** new input/output fields for ML-DSA pubkey derivation, ML-DSA partial signatures (keyed by leaf hash + pubkey hash), and leaf version `0xc4` scripts.
 - **Bitcoin Core wallet:** import/create hybrid descriptors, derive keys per §5.5, sign, finalize. External signers work through PSBT.
 - **BIP-322:** message signing/verification for P2MR hybrid leaves (for proof-of-reserves).
 
@@ -146,7 +146,7 @@ ML-DSA is stateless, so key reuse is safe. Cost: spends from the same account ar
 - mainnet / testnet4: never active (height = max int).
 - A real activation mechanism is a later, mainnet-facing proposal, out of scope.
 
-**Compatibility with BIP-360 work.** *Call (mine):* P2MR follows the BIP-360 text and its reference code and test vectors where they exist. Leaf version `0xc2`, opcodes `0xbb`/`0xbc` and `key_version = 0x01` must be checked against BIP-360 and other live opcode proposals (OP_CAT, CSFS, CTV…) before coding, and changed if they collide.
+**Compatibility with BIP-360 work.** *Call (mine):* P2MR follows the BIP-360 text and its reference code and test vectors where they exist. Leaf version `0xc4`, opcodes `0xbf`/`0xc0` and `key_version = 0x02` must be checked against BIP-360 and other live opcode proposals (OP_CAT, CSFS, CTV…) before coding, and changed if they collide.
 
 ### 5.8 Cryptography library
 
@@ -154,7 +154,7 @@ Vendor **mldsa-native** (PQ Code Package; C, constant-time, CBMC proofs, permiss
 
 ### 5.9 Testing
 
-- Unit tests: opcodes, element-size rules, budget, sighash with `key_version = 0x01`.
+- Unit tests: opcodes, element-size rules, budget, sighash with `key_version = 0x02`.
 - Python reference ML-DSA in the functional test framework (for signing in tests; also the reference implementation).
 - Functional tests: T1–T3 spends, failure cases (bad sig, wrong size, missing either signature), activation boundary, policy.
 - Published JSON test vectors (valid/invalid spends, key derivation, sighash).
@@ -163,7 +163,7 @@ Vendor **mldsa-native** (PQ Code Package; C, constant-time, CBMC proofs, permiss
 
 ### 5.10 Spec documents
 
-BIP-style drafts: (1) leaf version `0xc2` + opcodes, (2) ML-DSA key derivation, (3) PSBT fields, (4) descriptor fragments.
+BIP-style drafts: (1) leaf version `0xc4` + opcodes, (2) ML-DSA key derivation, (3) PSBT fields, (4) descriptor fragments.
 
 ## 6. Decided by the user
 

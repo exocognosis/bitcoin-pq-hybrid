@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A Bitcoin Core fork where P2MR outputs can use a new leaf version `0xc2` containing `OP_CHECKSIG_MLDSA`/`OP_CHECKSIGADD_MLDSA`, with relay policy, a Python reference implementation, functional tests for templates T1–T3, fuzz targets, benchmarks and published test vectors. Regtest/custom signet only.
+**Goal:** A Bitcoin Core fork where P2MR outputs can use a new leaf version `0xc4` containing `OP_CHECKSIG_MLDSA`/`OP_CHECKSIGADD_MLDSA`, with relay policy, a Python reference implementation, functional tests for templates T1–T3, fuzz targets, benchmarks and published test vectors. Regtest/custom signet only.
 
-**Architecture:** P2MR (BIP-360) is added first as a buried deployment. ML-DSA verification is a thin C++ wrapper over vendored mldsa-native. The interpreter gets a new `SigVersion::HYBRID_TAPSCRIPT` that reuses tapscript execution with a raised-but-fenced element limit and two new opcodes. Policy gets a separate witness check for `0xc2` leaves.
+**Architecture:** P2MR (BIP-360) is added first as a buried deployment. ML-DSA verification is a thin C++ wrapper over vendored mldsa-native. The interpreter gets a new `SigVersion::HYBRID_TAPSCRIPT` that reuses tapscript execution with a raised-but-fenced element limit and two new opcodes. Policy gets a separate witness check for `0xc4` leaves.
 
 **Tech Stack:** C++20 / CMake (Bitcoin Core), mldsa-native (git subtree), Python 3 functional test framework.
 
@@ -18,25 +18,25 @@
 - MLDSA_HYBRID height ≥ P2MR height (assert in chainparams and `-testactivationheight` parsing).
 - Existing leaf version `0xc0` and all pre-existing output types: behaviour byte-for-byte unchanged.
 - Constants (exact):
-  - `LEAF_VERSION_HYBRID = 0xc2`
-  - `OP_CHECKSIG_MLDSA = 0xbb`, `OP_CHECKSIGADD_MLDSA = 0xbc`
+  - `LEAF_VERSION_HYBRID = 0xc4`
+  - `OP_CHECKSIG_MLDSA = 0xbf`, `OP_CHECKSIGADD_MLDSA = 0xc0`
   - `MLDSA44_PUBKEY_SIZE = 1312`, `MLDSA44_SIG_SIZE = 2420`
   - `MLDSA87_PUBKEY_SIZE = 2592`, `MLDSA87_SIG_SIZE = 4627`
   - `MAX_HYBRID_ELEMENT_SIZE = 4700` (large element = size > 520)
-  - `MLDSA_KEY_VERSION = 0x01`
+  - `MLDSA_KEY_VERSION = 0x02`
   - `MLDSA_CONTEXT = "BTC/P2MR/MLDSA/v1"` (FIPS 204 pure ML-DSA ctx)
   - `VALIDATION_WEIGHT_PER_MLDSA44_SIGOP = 1000`, `VALIDATION_WEIGHT_PER_MLDSA87_SIGOP = 2000` (initial; Task 9 may raise, never above the sig size)
 - ML-DSA verify is FIPS 204 **pure** mode, message = 32-byte sighash.
-- Policy: in `0xc2` leaves, witness items > 80 B standard only if length ∈ {2420, 2421, 4627, 4628}; script pushes > 80 B standard only if length ∈ {1312, 2592}; both signature kinds must be `SIGHASH_DEFAULT` (no byte) or `SIGHASH_ALL` (0x01).
+- Policy: in `0xc4` leaves, witness items > 80 B standard only if length ∈ {2420, 2421, 4627, 4628}; script pushes > 80 B standard only if length ∈ {1312, 2592}; both signature kinds must be `SIGHASH_DEFAULT` (no byte) or `SIGHASH_ALL` (0x01).
 - No consensus rule forces "both schemes"; that is template-level.
 
 ## Review Focus
 
 1. **Explicit sighash byte 0x00 on an ML-DSA sig** (2421 B ending in 0x00) → invalid, as in BIP-341. Test in Task 5.
-2. **Leaf version `0xc2` inside a P2TR output** → still unknown-leaf (anyone-can-spend) semantics, opcodes not interpreted. Test in Task 4.
+2. **Leaf version `0xc4` inside a P2TR output** → still unknown-leaf (anyone-can-spend) semantics, opcodes not interpreted. Test in Task 4.
 3. **Large element moved via `OP_TOALTSTACK`/`OP_FROMALTSTACK`/`OP_ROLL` then consumed by `OP_CHECKSIG_MLDSA`** → valid; **`OP_PICK`/`OP_OVER` of it** → fail. Test in Task 4.
 4. **ML-DSA-87 pubkey with a 2420-byte (ML-DSA-44-sized) sig** → script fails, never "false". Test in Task 5.
-5. **Activation boundary:** a `0xc2` spend with an invalid ML-DSA sig is valid in block height h−1 and invalid at h. Test in Task 8.
+5. **Activation boundary:** a `0xc4` spend with an invalid ML-DSA sig is valid in block height h−1 and invalid at h. Test in Task 8.
 
 ---
 
@@ -60,7 +60,7 @@
 **Interfaces:**
 - Produces: `SCRIPT_VERIFY_P2MR` flag; `SigVersion::P2MR_TAPSCRIPT` (if BIP-360 executes leaf `0xc0` like tapscript); `ComputeP2MRMerkleRoot(...)`; `VerifyP2MRCommitment(control, program, tapleaf_hash) -> bool`; Python `P2MRInfo`, `p2mr_construct(scripts)` in `test_framework/script.py`; `-testactivationheight=p2mr@N`.
 
-- [ ] **Step 1: Find the reference implementation.** Read BIP-360 text (bitcoin/bips `bip-0360.mediawiki`) and search for its linked reference implementation. If one targets a nearby Core version, cherry-pick it; otherwise implement from the BIP text. Every constant (witness version 2, tagged-hash names, control-block format, address HRP behaviour) comes from the BIP text verbatim. **Before any code:** confirm `0xc2`, `0xbb`, `0xbc` and `key_version 0x01` don't collide with BIP-360 or live opcode proposals (OP_CAT, CSFS, CTV, INTERNALKEY); if one does, pick the next free value, update Global Constraints and spec, and record what was checked in `doc/p2mr-hybrid-mldsa.md`.
+- [ ] **Step 1: Find the reference implementation.** Read BIP-360 text (bitcoin/bips `bip-0360.mediawiki`) and search for its linked reference implementation. If one targets a nearby Core version, cherry-pick it; otherwise implement from the BIP text. Every constant (witness version 2, tagged-hash names, control-block format, address HRP behaviour) comes from the BIP text verbatim. **Before any code:** confirm `0xc4`, `0xbf`, `0xc0` and `key_version 0x02` don't collide with BIP-360 or live opcode proposals (OP_CAT, CSFS, CTV, INTERNALKEY); if one does, pick the next free value, update Global Constraints and spec, and record what was checked in `doc/p2mr-hybrid-mldsa.md`.
 - [ ] **Step 2: Write failing unit tests** from BIP-360's test vectors (load into `src/test/data/bip360_vectors.json`): each vector's scriptPubKey, address and valid/invalid spend assert the expected result.
 - [ ] **Step 3: Run** `build/bin/test_bitcoin -t script_p2mr_tests` → FAIL.
 - [ ] **Step 4: Implement P2MR** per the BIP, gated by `SCRIPT_VERIFY_P2MR`, buried at `DEPLOYMENT_P2MR`.
@@ -101,7 +101,7 @@
 - [ ] **Step 2–4:** run (FAIL) → implement → run (PASS).
 - [ ] **Step 5: Commit** `consensus: add MLDSA_HYBRID buried deployment`.
 
-### Task 4: Leaf version 0xc2 and the large-element fence
+### Task 4: Leaf version 0xc4 and the large-element fence
 
 **Files:** `src/script/interpreter.{h,cpp}`, `src/script/script.h`, `src/script/script_error.{h,cpp}`
 **Test:** `src/test/script_hybrid_tests.cpp`, `src/test/data/script_tests.json` (append cases)
@@ -109,18 +109,18 @@
 **Interfaces:**
 - Produces: `SigVersion::HYBRID_TAPSCRIPT`; `LEAF_VERSION_HYBRID`; `MAX_HYBRID_ELEMENT_SIZE`; errors `SCRIPT_ERR_HYBRID_LARGE_ELEMENT`, `SCRIPT_ERR_HYBRID_ELEMENT_SIZE`; `static bool OpcodeTouchesLargeElement(opcodetype op, const std::vector<valtype>& stack)` (true if a non-allowlisted opcode would read or copy an element > 520 B; `OP_PICK`/`OP_ROLL` check the referenced index; allowlist per spec §5.1).
 
-- [ ] **Step 1: Failing tests** (each builds a P2MR spend with a `0xc2` leaf, flags = P2MR|MLDSA_HYBRID):
+- [ ] **Step 1: Failing tests** (each builds a P2MR spend with a `0xc4` leaf, flags = P2MR|MLDSA_HYBRID):
   - `push_4700_ok` / `push_4701_fails` (`SCRIPT_ERR_HYBRID_ELEMENT_SIZE`)
   - `initial_stack_item_4700_ok` / `4701_fails`
   - `large_dup_fails`, `large_sha256_fails`, `large_equal_fails`, `large_pick_fails`, `large_over_fails` → `SCRIPT_ERR_HYBRID_LARGE_ELEMENT`
   - `large_size_ok`, `large_drop_ok`, `large_swap_ok`, `large_roll_ok`, `large_altstack_roundtrip_ok`
   - `leaf_0xc0_unchanged`: 521-byte push in a `0xc0` leaf still fails with `SCRIPT_ERR_PUSH_SIZE`
-  - `leaf_0xc2_in_p2tr_is_unknown`: `0xc2` leaf under P2TR with garbage script → succeeds (unknown leaf version)
-  - `leaf_0xc2_flag_off`: without `SCRIPT_VERIFY_MLDSA_HYBRID` → succeeds (unknown leaf version)
+  - `leaf_0xc4_in_p2tr_is_unknown`: `0xc4` leaf under P2TR with garbage script → succeeds (unknown leaf version)
+  - `leaf_0xc4_flag_off`: without `SCRIPT_VERIFY_MLDSA_HYBRID` → succeeds (unknown leaf version)
 - [ ] **Step 2: Run** `test_bitcoin -t script_hybrid_tests` → FAIL.
-- [ ] **Step 3: Implement**: dispatch `0xc2` under P2MR to `ExecuteWitnessScript` with `SigVersion::HYBRID_TAPSCRIPT`; treat it as tapscript everywhere except element limits (size check uses `MAX_HYBRID_ELEMENT_SIZE`) and the fence check before each opcode.
+- [ ] **Step 3: Implement**: dispatch `0xc4` under P2MR to `ExecuteWitnessScript` with `SigVersion::HYBRID_TAPSCRIPT`; treat it as tapscript everywhere except element limits (size check uses `MAX_HYBRID_ELEMENT_SIZE`) and the fence check before each opcode.
 - [ ] **Step 4: Run** → PASS; full `ctest` → PASS.
-- [ ] **Step 5: Commit** `script: add hybrid tapscript leaf version 0xc2 with large-element fence`.
+- [ ] **Step 5: Commit** `script: add hybrid tapscript leaf version 0xc4 with large-element fence`.
 
 ### Task 5: ML-DSA opcodes, sighash, budget
 
@@ -154,7 +154,7 @@
 
 **Interfaces:** Produces `static bool IsHybridLeafStandard(const CScript& leaf, const std::vector<valtype>& witness_items)`.
 
-- [ ] **Step 1: Failing tests:** valid T1/T2/T3 spends standard; witness item of 100 B (not a sig length) non-standard; script push of 1000 B non-standard; 1312/2592 push standard; ML-DSA pubkey of 1952 B non-standard; ML-DSA sig with `SIGHASH_NONE` non-standard; Schnorr sig with `SIGHASH_SINGLE` in `0xc2` non-standard; remaining `OP_SUCCESSx` in `0xc2` non-standard.
+- [ ] **Step 1: Failing tests:** valid T1/T2/T3 spends standard; witness item of 100 B (not a sig length) non-standard; script push of 1000 B non-standard; 1312/2592 push standard; ML-DSA pubkey of 1952 B non-standard; ML-DSA sig with `SIGHASH_NONE` non-standard; Schnorr sig with `SIGHASH_SINGLE` in `0xc4` non-standard; remaining `OP_SUCCESSx` in `0xc4` non-standard.
 - [ ] **Step 2–4:** FAIL → implement (add `SCRIPT_VERIFY_P2MR|SCRIPT_VERIFY_MLDSA_HYBRID` to standard flags) → PASS.
 - [ ] **Step 5: Commit** `policy: standardness rules for hybrid tapscript leaves`.
 
@@ -177,7 +177,7 @@
 **Files:** Create `test/functional/feature_p2mr_hybrid.py`, `test/functional/mempool_p2mr_hybrid.py`; modify `test/functional/test_runner.py`
 
 - [ ] **Step 1: Write tests:**
-  - `feature_p2mr_hybrid.py`: fund and spend T1 (44 and 87), T2 2-of-3, T3 recovery leaf after CSV delay (and rejection before delay); failure cases (each missing signature, bad ML-DSA sig) rejected from blocks; activation boundary with `-testactivationheight=p2mr@100,mldsa_hybrid@200`: invalid-ML-DSA `0xc2` spend mined via `submitblock` at height 199 accepted, at 200 rejected (Review Focus 5).
+  - `feature_p2mr_hybrid.py`: fund and spend T1 (44 and 87), T2 2-of-3, T3 recovery leaf after CSV delay (and rejection before delay); failure cases (each missing signature, bad ML-DSA sig) rejected from blocks; activation boundary with `-testactivationheight=p2mr@100,mldsa_hybrid@200`: invalid-ML-DSA `0xc4` spend mined via `submitblock` at height 199 accepted, at 200 rejected (Review Focus 5).
   - `mempool_p2mr_hybrid.py`: `testmempoolaccept` allowed for T1–T3; rejected with reason strings for each Task 6 policy case.
 - [ ] **Step 2: Run** `build/test/functional/test_runner.py feature_p2mr_hybrid.py mempool_p2mr_hybrid.py` → PASS (if any fail, fix in the owning task's code).
 - [ ] **Step 3: Commit** `test: functional tests for hybrid ML-DSA P2MR spends`.
@@ -186,7 +186,7 @@
 
 **Files:** Create `src/test/fuzz/mldsa.cpp`, `src/bench/hybrid_block.cpp`; modify fuzz/bench CMakeLists; possibly `src/script/interpreter.h` (weight constants)
 
-- [ ] **Step 1: Fuzz targets:** `mldsa_verify` (random pk/sig/msg never crashes; size mismatch always false), `hybrid_script_eval` (random `0xc2` scripts + witness through `VerifyScript`; asserts no crash and fence invariants). Run each 10 min: `FUZZ=mldsa_verify build_fuzz/bin/fuzz -max_total_time=600` → no crashes.
+- [ ] **Step 1: Fuzz targets:** `mldsa_verify` (random pk/sig/msg never crashes; size mismatch always false), `hybrid_script_eval` (random `0xc4` scripts + witness through `VerifyScript`; asserts no crash and fence invariants). Run each 10 min: `FUZZ=mldsa_verify build_fuzz/bin/fuzz -max_total_time=600` → no crashes.
 - [ ] **Step 2: Worst-case block bench:** construct a 4 MWU block maximising ML-DSA-44 checks under the budget, and the same for ML-DSA-87, and the existing worst-case Schnorr block. Build portable (no AVX2). Record times in `doc/p2mr-hybrid-mldsa.md`.
 - [ ] **Step 3: Tune:** if either ML-DSA block is slower than the Schnorr block, raise that weight constant (cap: the sig size) and rerun; if still slower at the cap, open a note to drop ML-DSA-87 and ask the user. Update the constant in spec §5.2 and this plan's Global Constraints.
 - [ ] **Step 4: Commit** `test: fuzz targets and worst-case validation benchmark`.
@@ -195,7 +195,7 @@
 
 **Files:** Create `doc/bips/bip-hybrid-mldsa.md`, `src/test/data/hybrid_mldsa_vectors.json`, `contrib/hybrid-vectors/generate.py`
 
-- [ ] **Step 1:** `generate.py` (uses `test_framework/hybrid.py`) writes deterministic vectors: sighash with key_version 0x01, T1/T2/T3 scriptPubKeys + addresses, valid and invalid spends (one per Task 4/5 failure case).
+- [ ] **Step 1:** `generate.py` (uses `test_framework/hybrid.py`) writes deterministic vectors: sighash with key_version 0x02, T1/T2/T3 scriptPubKeys + addresses, valid and invalid spends (one per Task 4/5 failure case).
 - [ ] **Step 2:** Add a unit test `hybrid_vectors` in `script_hybrid_tests.cpp` that loads the JSON and checks every case against C++ → PASS.
 - [ ] **Step 3:** Write the BIP draft: motivation, leaf version, element fence, opcode semantics, sighash, budget, policy recommendations, templates T1–T3, deployment, test vectors reference. Codepoints confirmed against BIP-360 and live opcode proposals (record which were checked).
 - [ ] **Step 4: Commit** `doc: BIP draft and test vectors for hybrid ML-DSA leaves`.
