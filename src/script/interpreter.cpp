@@ -354,9 +354,110 @@ static bool EvalChecksigPreTapscript(const valtype& vchSig, const valtype& vchPu
     return true;
 }
 
+/** BIP 342 tapscript semantics apply: leaf version 0xc0 (TAPSCRIPT) or 0xc4 (HYBRID_TAPSCRIPT). */
+static constexpr bool IsTapscriptSigVersion(SigVersion sigversion)
+{
+    return sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::HYBRID_TAPSCRIPT;
+}
+
+static bool IsLargeElement(const valtype& v) { return v.size() > MAX_SCRIPT_ELEMENT_SIZE; }
+
+/** Hook for the ML-DSA signature opcodes (Task 5: OP_CHECKSIG_MLDSA 0xbf, OP_CHECKSIGADD_MLDSA 0xc0), the only
+ *  opcodes allowed to consume a large element. Empty for now: 0xbf/0xc0 are still OP_SUCCESSx and never reach
+ *  EvalScript. */
+static constexpr bool IsMldsaLargeElementConsumer(opcodetype opcode)
+{
+    (void)opcode;
+    return false;
+}
+
+/** Large-element fence for hybrid tapscript (leaf version 0xc4).
+ *
+ * Returns true if executing `opcode` against `stack` would read or copy an element larger than
+ * MAX_SCRIPT_ELEMENT_SIZE and the opcode is not allowlisted. Allowlist: the ML-DSA opcodes (hook above),
+ * moves that never copy (OP_DROP, OP_2DROP, OP_NIP, OP_SWAP, OP_2SWAP, OP_ROT, OP_2ROT, OP_ROLL, OP_TOALTSTACK,
+ * OP_FROMALTSTACK) and OP_SIZE.
+ *
+ * If the stack is too short for the opcode, false is returned so that the opcode's own error fires. Opcodes that
+ * read nothing from the stack, or fail unconditionally in tapscript, return false. Any opcode not listed below is
+ * treated conservatively: it touches a large element if any element on the stack is large.
+ */
+static bool OpcodeTouchesLargeElement(opcodetype opcode, const std::vector<valtype>& stack)
+{
+    if (IsMldsaLargeElementConsumer(opcode)) return false;
+
+    // Does any of the top n elements exceed MAX_SCRIPT_ELEMENT_SIZE? False if the stack is shorter than n.
+    const auto top_large = [&stack](size_t n) {
+        if (stack.size() < n) return false;
+        return std::any_of(stack.end() - n, stack.end(), IsLargeElement);
+    };
+
+    switch (opcode) {
+    // Allowlist: moved without copying, or only measured.
+    case OP_DROP: case OP_2DROP: case OP_NIP: case OP_SWAP: case OP_2SWAP:
+    case OP_ROT: case OP_2ROT: case OP_ROLL: case OP_TOALTSTACK: case OP_FROMALTSTACK:
+    case OP_SIZE:
+        return false;
+
+    // Read nothing from the stack, or fail regardless of the stack in tapscript.
+    case OP_NOP: case OP_NOP1: case OP_NOP4: case OP_NOP5: case OP_NOP6: case OP_NOP7: case OP_NOP8:
+    case OP_NOP9: case OP_NOP10: case OP_ELSE: case OP_ENDIF: case OP_RETURN: case OP_DEPTH:
+    case OP_CODESEPARATOR: case OP_VERIF: case OP_VERNOTIF:
+    case OP_CHECKMULTISIG: case OP_CHECKMULTISIGVERIFY:
+        return false;
+
+    // Copy or read the top element.
+    case OP_IF: case OP_NOTIF: case OP_VERIFY: case OP_DUP: case OP_IFDUP: case OP_TUCK:
+    case OP_CHECKLOCKTIMEVERIFY: case OP_CHECKSEQUENCEVERIFY:
+    case OP_1ADD: case OP_1SUB: case OP_NEGATE: case OP_ABS: case OP_NOT: case OP_0NOTEQUAL:
+    case OP_RIPEMD160: case OP_SHA1: case OP_SHA256: case OP_HASH160: case OP_HASH256:
+        return top_large(1);
+
+    // Read the top two elements.
+    case OP_2DUP: case OP_EQUAL: case OP_EQUALVERIFY:
+    case OP_ADD: case OP_SUB: case OP_BOOLAND: case OP_BOOLOR: case OP_NUMEQUAL: case OP_NUMEQUALVERIFY:
+    case OP_NUMNOTEQUAL: case OP_LESSTHAN: case OP_GREATERTHAN: case OP_LESSTHANOREQUAL:
+    case OP_GREATERTHANOREQUAL: case OP_MIN: case OP_MAX:
+    case OP_CHECKSIG: case OP_CHECKSIGVERIFY:
+        return top_large(2);
+
+    // Read the top three elements.
+    case OP_3DUP: case OP_WITHIN: case OP_CHECKSIGADD:
+        return top_large(3);
+
+    // Copy the second element.
+    case OP_OVER:
+        return stack.size() >= 2 && IsLargeElement(stack[stack.size() - 2]);
+
+    // Copy the third and fourth elements.
+    case OP_2OVER:
+        return stack.size() >= 4 && (IsLargeElement(stack[stack.size() - 4]) || IsLargeElement(stack[stack.size() - 3]));
+
+    case OP_PICK: {
+        // The index itself is read, then the referenced element is copied.
+        if (stack.empty()) return false;
+        if (IsLargeElement(stack.back())) return true;
+        // Decode the index exactly as OP_PICK may accept it: non-minimal encodings are valid without
+        // SCRIPT_VERIFY_MINIMALDATA, so parse permissively. Anything that fails here fails in OP_PICK too.
+        int n;
+        try {
+            n = CScriptNum(stack.back(), /*fRequireMinimal=*/false).getint();
+        } catch (const scriptnum_error&) {
+            return false;
+        }
+        if (n < 0 || static_cast<size_t>(n) >= stack.size() - 1) return false;
+        return IsLargeElement(stack[stack.size() - 2 - n]);
+    }
+
+    default:
+        // Push opcodes never reach the fence. Anything else is conservatively fenced.
+        return std::any_of(stack.begin(), stack.end(), IsLargeElement);
+    }
+}
+
 static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
-    assert(sigversion == SigVersion::TAPSCRIPT);
+    assert(IsTapscriptSigVersion(sigversion));
 
     /*
      *  The following validation sequence is consensus critical. Please note how --
@@ -406,6 +507,7 @@ static bool EvalChecksig(const valtype& sig, const valtype& pubkey, CScript::con
     case SigVersion::WITNESS_V0:
         return EvalChecksigPreTapscript(sig, pubkey, pbegincodehash, pend, flags, checker, sigversion, serror, success);
     case SigVersion::TAPSCRIPT:
+    case SigVersion::HYBRID_TAPSCRIPT:
         return EvalChecksigTapscript(sig, pubkey, execdata, flags, checker, sigversion, serror, success);
     case SigVersion::TAPROOT:
         // Key path spending in Taproot has no script, so this is unreachable.
@@ -425,7 +527,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
     static const valtype vchTrue(1, 1);
 
     // sigversion cannot be TAPROOT here, as it admits no script execution.
-    assert(sigversion == SigVersion::BASE || sigversion == SigVersion::WITNESS_V0 || sigversion == SigVersion::TAPSCRIPT);
+    assert(sigversion == SigVersion::BASE || sigversion == SigVersion::WITNESS_V0 || IsTapscriptSigVersion(sigversion));
 
     CScript::const_iterator pc = script.begin();
     CScript::const_iterator pend = script.end();
@@ -454,8 +556,11 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
             //
             if (!script.GetOp(pc, opcode, vchPushValue))
                 return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
-            if (vchPushValue.size() > MAX_SCRIPT_ELEMENT_SIZE)
+            if (sigversion == SigVersion::HYBRID_TAPSCRIPT) {
+                if (vchPushValue.size() > MAX_HYBRID_ELEMENT_SIZE) return set_error(serror, SCRIPT_ERR_HYBRID_ELEMENT_SIZE);
+            } else if (vchPushValue.size() > MAX_SCRIPT_ELEMENT_SIZE) {
                 return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+            }
 
             if (sigversion == SigVersion::BASE || sigversion == SigVersion::WITNESS_V0) {
                 // Note how OP_RESERVED does not count towards the opcode limit.
@@ -484,6 +589,11 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
             // With SCRIPT_VERIFY_CONST_SCRIPTCODE, OP_CODESEPARATOR in non-segwit script is rejected even in an unexecuted branch
             if (opcode == OP_CODESEPARATOR && sigversion == SigVersion::BASE && (flags & SCRIPT_VERIFY_CONST_SCRIPTCODE))
                 return set_error(serror, SCRIPT_ERR_OP_CODESEPARATOR);
+
+            // Hybrid tapscript large-element fence: checked before every executed non-push opcode.
+            if (sigversion == SigVersion::HYBRID_TAPSCRIPT && fExec && opcode > OP_16 && OpcodeTouchesLargeElement(opcode, stack)) {
+                return set_error(serror, SCRIPT_ERR_HYBRID_LARGE_ELEMENT);
+            }
 
             if (fExec && 0 <= opcode && opcode <= OP_PUSHDATA4) {
                 if (fRequireMinimal && !CheckMinimalPush(vchPushValue, opcode)) {
@@ -621,7 +731,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                             return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                         valtype& vch = stacktop(-1);
                         // Tapscript requires minimal IF/NOTIF inputs as a consensus rule.
-                        if (sigversion == SigVersion::TAPSCRIPT) {
+                        if (IsTapscriptSigVersion(sigversion)) {
                             // The input argument to the OP_IF and OP_NOTIF opcodes must be either
                             // exactly 0 (the empty vector) or exactly 1 (the one-byte vector with value 1).
                             if (vch.size() > 1 || (vch.size() == 1 && vch[0] != 1)) {
@@ -1115,7 +1225,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 case OP_CHECKMULTISIG:
                 case OP_CHECKMULTISIGVERIFY:
                 {
-                    if (sigversion == SigVersion::TAPSCRIPT) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG);
+                    if (IsTapscriptSigVersion(sigversion)) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG);
 
                     // ([sig ...] num_of_signatures [pubkey ...] num_of_pubkeys -- bool)
 
@@ -1501,6 +1611,7 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         // key_version is not used and left uninitialized.
         break;
     case SigVersion::TAPSCRIPT:
+    case SigVersion::HYBRID_TAPSCRIPT:
         ext_flag = 1;
         // key_version must be 0 for now, representing the current version of
         // 32-byte public keys in the tapscript signature opcode execution.
@@ -1569,7 +1680,7 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
     }
 
     // Additional data for BIP 342 signatures
-    if (sigversion == SigVersion::TAPSCRIPT) {
+    if (IsTapscriptSigVersion(sigversion)) {
         assert(execdata.m_tapleaf_hash_init);
         ss << execdata.m_tapleaf_hash;
         ss << key_version;
@@ -1728,7 +1839,7 @@ bool GenericTransactionSignatureChecker<T>::CheckECDSASignature(const std::vecto
 template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey_in, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror) const
 {
-    assert(sigversion == SigVersion::TAPROOT || sigversion == SigVersion::TAPSCRIPT);
+    assert(sigversion == SigVersion::TAPROOT || IsTapscriptSigVersion(sigversion));
     // Schnorr signatures have 32-byte public keys. The caller is responsible for enforcing this.
     assert(pubkey_in.size() == 32);
     // Note that in Tapscript evaluation, empty signatures are treated specially (invalid signature that does not
@@ -1845,7 +1956,7 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
 {
     std::vector<valtype> stack{stack_span.begin(), stack_span.end()};
 
-    if (sigversion == SigVersion::TAPSCRIPT) {
+    if (IsTapscriptSigVersion(sigversion)) {
         // OP_SUCCESSx processing overrides everything, including stack element size limits
         CScript::const_iterator pc = exec_script.begin();
         while (pc < exec_script.end()) {
@@ -1867,9 +1978,13 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
         if (stack.size() > MAX_STACK_SIZE) return set_error(serror, SCRIPT_ERR_STACK_SIZE);
     }
 
-    // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack
+    // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE (MAX_HYBRID_ELEMENT_SIZE in hybrid tapscript) in witness stack
     for (const valtype& elem : stack) {
-        if (elem.size() > MAX_SCRIPT_ELEMENT_SIZE) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+        if (sigversion == SigVersion::HYBRID_TAPSCRIPT) {
+            if (elem.size() > MAX_HYBRID_ELEMENT_SIZE) return set_error(serror, SCRIPT_ERR_HYBRID_ELEMENT_SIZE);
+        } else if (elem.size() > MAX_SCRIPT_ELEMENT_SIZE) {
+            return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+        }
     }
 
     // Run the script interpreter.
@@ -2062,6 +2177,14 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             execdata.m_validation_weight_left = ::GetSerializeSize(witness.stack) + VALIDATION_WEIGHT_OFFSET;
             execdata.m_validation_weight_left_init = true;
             return ExecuteWitnessScript(stack, exec_script, flags, SigVersion::TAPSCRIPT, checker, execdata, serror);
+        }
+        if ((control[0] & TAPROOT_LEAF_MASK) == LEAF_VERSION_HYBRID && (flags & SCRIPT_VERIFY_MLDSA_HYBRID)) {
+            // Hybrid tapscript (leaf version 0xc4): BIP 342 with larger, fenced stack elements. P2MR only;
+            // without SCRIPT_VERIFY_MLDSA_HYBRID (and always under P2TR) it stays an unknown leaf version.
+            exec_script = CScript(script.begin(), script.end());
+            execdata.m_validation_weight_left = ::GetSerializeSize(witness.stack) + VALIDATION_WEIGHT_OFFSET;
+            execdata.m_validation_weight_left_init = true;
+            return ExecuteWitnessScript(stack, exec_script, flags, SigVersion::HYBRID_TAPSCRIPT, checker, execdata, serror);
         }
         if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {
             return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);

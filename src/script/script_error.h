@@ -89,6 +89,10 @@ typedef enum ScriptError_t
     SCRIPT_ERR_P2MR_WRONG_CONTROL_SIZE,
     SCRIPT_ERR_P2MR_CONTROL_BYTE,
 
+    /* Hybrid tapscript (leaf version 0xc4) */
+    SCRIPT_ERR_HYBRID_LARGE_ELEMENT,
+    SCRIPT_ERR_HYBRID_ELEMENT_SIZE,
+
     SCRIPT_ERR_ERROR_COUNT
 } ScriptError;
 

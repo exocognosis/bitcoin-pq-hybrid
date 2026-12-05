@@ -123,6 +123,10 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid P2MR control block size";
         case SCRIPT_ERR_P2MR_CONTROL_BYTE:
             return "P2MR control byte must have its low bit set";
+        case SCRIPT_ERR_HYBRID_LARGE_ELEMENT:
+            return "Opcode reads or copies a stack element larger than 520 bytes in hybrid tapscript";
+        case SCRIPT_ERR_HYBRID_ELEMENT_SIZE:
+            return "Stack element exceeds the hybrid tapscript size limit";
         case SCRIPT_ERR_SCRIPTNUM:
             return "Script number overflowed or is non-minimally encoded";
         case SCRIPT_ERR_UNKNOWN_ERROR:

@@ -28,6 +28,11 @@
 // Maximum number of bytes pushable to the stack
 inline constexpr unsigned int MAX_SCRIPT_ELEMENT_SIZE = 520;
 
+// Maximum size of a stack element (push or initial witness item) in hybrid tapscript (leaf version 0xc4,
+// P2MR only). Fits an ML-DSA-87 signature plus a sighash byte. Elements above MAX_SCRIPT_ELEMENT_SIZE
+// ("large elements") are fenced: see OpcodeTouchesLargeElement in interpreter.cpp.
+inline constexpr unsigned int MAX_HYBRID_ELEMENT_SIZE = 4700;
+
 // Maximum number of non-push operations per script
 inline constexpr int MAX_OPS_PER_SCRIPT = 201;
 
