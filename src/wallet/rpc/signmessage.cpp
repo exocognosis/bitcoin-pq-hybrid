@@ -2,10 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <coins.h>
+#include <common/bip322.h>
 #include <common/signmessage.h>
 #include <key_io.h>
 #include <rpc/util.h>
 #include <wallet/rpc/util.h>
+#include <script/script.h>
 #include <wallet/wallet.h>
 
 #include <univalue.h>
@@ -65,6 +68,52 @@ RPCMethod signmessage()
             }
 
             return signature;
+        },
+    };
+}
+RPCMethod signmessagebip322()
+{
+    return RPCMethod{
+        "signmessagebip322",
+        "Sign a message per BIP-322 with the wallet keys of an address (any address type the wallet can sign for,\n"
+        "including P2MR hybrid addresses). Returns the simple format (witness) where possible, else the full format." +
+          HELP_REQUIRING_PASSPHRASE,
+        {
+            {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The bitcoin address to sign for."},
+            {"message", RPCArg::Type::STR, RPCArg::Optional::NO, "The message to create a signature of."},
+        },
+        RPCResult{
+            RPCResult::Type::STR, "signature", "The BIP-322 signature encoded in base 64"
+        },
+        RPCExamples{
+            HelpExampleCli("signmessagebip322", "\"bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l\" \"my message\"") +
+            HelpExampleRpc("signmessagebip322", "\"bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l\", \"my message\"")
+        },
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+        {
+            const std::shared_ptr<const CWallet> pwallet = GetWalletForJSONRPCRequest(request);
+            if (!pwallet) return UniValue::VNULL;
+
+            LOCK(pwallet->cs_wallet);
+            EnsureWalletIsUnlocked(*pwallet);
+
+            const CTxDestination dest{DecodeDestination(std::string{self.Arg<std::string_view>("address")})};
+            if (!IsValidDestination(dest)) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
+            }
+            const CScript spk{GetScriptForDestination(dest)};
+
+            // Sign to_sign through the wallet's transaction signing path (same keys, same activation rules).
+            const CMutableTransaction to_spend{BIP322ToSpend(BIP322MessageHash(self.Arg<std::string_view>("message")), spk)};
+            CMutableTransaction to_sign{BIP322ToSign(to_spend, {})};
+            std::map<COutPoint, Coin> coins;
+            coins.emplace(to_sign.vin[0].prevout, Coin{to_spend.vout[0], /*nHeightIn=*/0, /*fCoinBaseIn=*/false});
+            std::map<int, bilingual_str> input_errors;
+            if (!pwallet->SignTransaction(to_sign, coins, SIGHASH_DEFAULT, input_errors)) {
+                const auto err{input_errors.find(0)};
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Signing failed (private key unavailable?): " + (err != input_errors.end() ? err->second.original : std::string{"incomplete signature"}));
+            }
+            return BIP322EncodeSignature(to_sign);
         },
     };
 }

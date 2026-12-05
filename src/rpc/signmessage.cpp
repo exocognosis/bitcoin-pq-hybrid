@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <common/bip322.h>
 #include <common/signmessage.h>
 #include <rpc/register.h> // IWYU pragma: associated
 
@@ -104,10 +105,45 @@ static RPCMethod signmessagewithprivkey()
     };
 }
 
+static RPCMethod verifymessagebip322()
+{
+    return RPCMethod{
+        "verifymessagebip322",
+        "Verify a BIP-322 signed message (simple or full format) for any address type, including P2MR hybrid addresses.\n"
+        "Scripts are checked with the wallet verification flags, independent of deployment status.\n",
+        {
+            {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The bitcoin address the message is supposed to be signed for."},
+            {"signature", RPCArg::Type::STR, RPCArg::Optional::NO, "The BIP-322 signature in base 64 encoding (simple: witness stack; full: to_sign transaction)."},
+            {"message", RPCArg::Type::STR, RPCArg::Optional::NO, "The message that was signed."},
+        },
+        RPCResult{
+            RPCResult::Type::BOOL, "", "If the signature is valid or not. An error is returned if the result cannot be determined."
+        },
+        RPCExamples{
+            HelpExampleCli("verifymessagebip322", "\"bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l\" \"signature\" \"my message\"")
+            + HelpExampleRpc("verifymessagebip322", "\"bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l\", \"signature\", \"my message\"")
+        },
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
+        {
+            const CTxDestination dest{DecodeDestination(std::string{self.Arg<std::string_view>("address")})};
+            if (!IsValidDestination(dest)) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
+            }
+            switch (BIP322Verify(GetScriptForDestination(dest), self.Arg<std::string_view>("message"), std::string{self.Arg<std::string_view>("signature")})) {
+            case BIP322Result::VALID: return true;
+            case BIP322Result::INVALID: return false;
+            case BIP322Result::INCONCLUSIVE: break;
+            }
+            throw JSONRPCError(RPC_VERIFY_ERROR, "BIP-322 verification is inconclusive for this address or signature");
+        },
+    };
+}
+
 void RegisterSignMessageRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[]{
         {"util", &verifymessage},
+        {"util", &verifymessagebip322},
         {"util", &signmessagewithprivkey},
     };
     for (const auto& c : commands) {

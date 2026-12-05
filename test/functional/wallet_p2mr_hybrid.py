@@ -177,6 +177,7 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         self.gen(101)
         self.funder = node.get_wallet_rpc(self.default_wallet_name)
         self.test_seed_mode()
+        self.test_bip322()
         self.test_deposit_scheme()
         self.test_t2()
         self.test_t3()
@@ -215,6 +216,28 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
             utxo = self.fund(addr)
             assert_equal(w.getbalance(), 1)
             self.send_and_check(w, f"T1-{pq}", inputs=[utxo])
+
+    def test_bip322(self):
+        self.log.info("BIP-322: sign with a hybrid wallet, verify on a node without the wallet")
+        node, verifier = self.nodes
+        for name in ["t1_44", "t1_87"]:
+            w = node.get_wallet_rpc(name)
+            addr = node.deriveaddresses(self.mr_desc(w))[0]
+            for msg in ["", "Hello World"]:
+                sig = w.signmessagebip322(addr, msg)
+                for n in (node, verifier):
+                    assert_equal(n.verifymessagebip322(addr, sig, msg), True)
+                assert_equal(verifier.verifymessagebip322(addr, sig, msg + "x"), False)
+            # A different hybrid address does not accept the signature.
+            other = node.get_wallet_rpc("t1_87" if name == "t1_44" else "t1_44")
+            other_addr = node.deriveaddresses(self.mr_desc(other))[0]
+            assert_equal(verifier.verifymessagebip322(other_addr, sig, msg), False)
+        # Wallet cannot sign for an address it does not own.
+        assert_raises_rpc_error(-5, "Signing failed", node.get_wallet_rpc("t1_44").signmessagebip322, self.funder.getnewaddress(), "m")
+        assert_raises_rpc_error(-5, "Invalid address", node.get_wallet_rpc("t1_44").signmessagebip322, "notanaddress", "m")
+        assert_raises_rpc_error(-5, "Invalid address", verifier.verifymessagebip322, "notanaddress", sig, "m")
+        # Legacy signmessage is untouched: P2MR addresses do not refer to a key.
+        assert_raises_rpc_error(-3, "Address does not refer to key", node.get_wallet_rpc("t1_44").signmessage, addr, "m")
 
     def test_deposit_scheme(self):
         self.log.info("Deposit scheme: ranged EC key + fixed ML-DSA key")
@@ -594,6 +617,7 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         res = wr.signrawtransactionwithwallet(raw)
         assert not res["complete"]
         assert_equal(res["errors"][0]["error"], R12_ERROR)
+        assert_raises_rpc_error(-5, R12_ERROR, wr.signmessagebip322, addr, "m")
         psbt = wr.walletcreatefundedpsbt(inputs=[{"txid": txid, "vout": vout}], outputs=[{late_funder.getnewaddress(): Decimal("0.5")}],
                                          options={"add_inputs": False})["psbt"]
         assert_raises_rpc_error(-4, R12_ERROR, wr.walletprocesspsbt, psbt)

@@ -1126,6 +1126,7 @@ RPCMethod signrawtransactionwithwallet();
 
 // signmessage
 RPCMethod signmessage();
+RPCMethod signmessagebip322();
 
 // transactions
 RPCMethod listreceivedbyaddress();
@@ -1189,6 +1190,7 @@ std::span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &setlabel},
         {"wallet", &setwalletflag},
         {"wallet", &signmessage},
+        {"wallet", &signmessagebip322},
         {"wallet", &signrawtransactionwithwallet},
         {"wallet", &simulaterawtransaction},
         {"wallet", &sendall},

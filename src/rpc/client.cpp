@@ -398,6 +398,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "migratewallet", 2, "load_wallet"},
     { "setlabel", 1, "label", ParamFormat::STRING },
     { "signmessage", 1, "message", ParamFormat::STRING },
+    { "signmessagebip322", 1, "message", ParamFormat::STRING },
+    { "verifymessagebip322", 2, "message", ParamFormat::STRING },
     { "signmessagewithprivkey", 1, "message", ParamFormat::STRING },
     { "walletpassphrasechange", 0, "oldpassphrase", ParamFormat::STRING },
     { "walletpassphrasechange", 1, "newpassphrase", ParamFormat::STRING },
