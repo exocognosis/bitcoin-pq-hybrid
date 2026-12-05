@@ -2284,6 +2284,11 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
 
+    // Enforce P2MR (BIP 360)
+    if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_P2MR)) {
+        flags |= SCRIPT_VERIFY_P2MR;
+    }
+
     return flags;
 }
 

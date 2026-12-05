@@ -758,6 +758,18 @@ def SegwitV0SignatureHash(*args, **kwargs):
     return hash256(SegwitV0SignatureMsg(*args, **kwargs))
 
 class TestFrameworkScript(unittest.TestCase):
+    def test_p2mr_construct(self):
+        # BIP 360 test vector p2mr_three_leaf_alternative (bip-0360/ref-impl/common/tests/data/p2mr_construction.json)
+        a = bytes.fromhex("2071981521ad9fc9036687364118fb6ccd2035b96a423c59c5430e98310a11abe2ac")
+        b = bytes.fromhex("20d5094d2dbe9b76e2c245a2b89b6006888952e2faa6a149ae318d69e520617748ac")
+        c = bytes.fromhex("20c440b462ad48c7a77f94cd4532d8f2119dcebbd7c9764557e62726419b08ad4cac")
+        info = p2mr_construct([("a", a), [("b", b), ("c", c)]])
+        self.assertEqual(info.merkle_root.hex(), "2f6b2c5397b6d68ca18e09a3f05161668ffe93a988582d55c6f07bd5b3329def")
+        self.assertEqual(bytes(info.scriptPubKey).hex(), "5220" + info.merkle_root.hex())
+        self.assertEqual(p2mr_control_block(info, "a").hex(), "c13cd369a528b326bc9d2133cbd2ac21451acb31681a410434672c8e34fe757e91")
+        self.assertEqual(p2mr_control_block(info, "b").hex(), "c1d7485025fceb78b9ed667db36ed8b8dc7b1f0b307ac167fa516fe4352b9f4ef7f154e8e8e17c31d3462d7132589ed29353c6fafdb884c5a6e04ea938834f0d9d")
+        self.assertEqual(p2mr_control_block(info, "c").hex(), "c1737ed1fe30bc42b8022d717b44f0d93516617af64a64753b7a06bf16b26cd711f154e8e8e17c31d3462d7132589ed29353c6fafdb884c5a6e04ea938834f0d9d")
+
     def test_bn2vch(self):
         self.assertEqual(bn2vch(0), bytes([]))
         self.assertEqual(bn2vch(1), bytes([0x01]))
@@ -939,6 +951,27 @@ def taproot_construct(pubkey, scripts=None, treat_internal_as_infinity=False):
         tweaked, negated = tweak_add_pubkey(pubkey, tweak)
     leaves = dict((name, TaprootLeafInfo(script, version, merklebranch, leaf)) for name, version, script, merklebranch, leaf in ret)
     return TaprootInfo(CScript([OP_1, tweaked]), pubkey, negated + 0, tweak, leaves, h, tweaked)
+
+# A P2MRInfo object (BIP 360) has the following fields:
+# - scriptPubKey: the scriptPubKey (witness v2 CScript: OP_2 <merkle_root>)
+# - leaves: a dict of name -> TaprootLeafInfo objects for all known leaves
+# - merkle_root: the script tree's Merkle root (32 bytes)
+P2MRInfo = namedtuple("P2MRInfo", "scriptPubKey,leaves,merkle_root")
+
+def p2mr_construct(scripts):
+    """Construct a BIP 360 P2MR output from a script tree (same item format as taproot_construct).
+
+    There is no internal key and no tweak: the witness program is the tree's Merkle root.
+    """
+    assert scripts, "P2MR requires a script tree with at least one leaf"
+    ret, h = taproot_tree_helper(scripts)
+    leaves = dict((name, TaprootLeafInfo(script, version, merklebranch, leaf)) for name, version, script, merklebranch, leaf in ret)
+    return P2MRInfo(CScript([OP_2, h]), leaves, h)
+
+def p2mr_control_block(info, name):
+    """BIP 360 control block for leaf `name`: control byte (leaf version | 1) followed by the Merkle path."""
+    leaf = info.leaves[name]
+    return bytes([leaf.version | 1]) + leaf.merklebranch
 
 def is_op_success(o):
     return o == 0x50 or o == 0x62 or o == 0x89 or o == 0x8a or o == 0x8d or o == 0x8e or (o >= 0x7e and o <= 0x81) or (o >= 0x83 and o <= 0x86) or (o >= 0x95 and o <= 0x99) or (o >= 0xbb and o <= 0xfe)

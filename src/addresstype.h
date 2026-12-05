@@ -127,6 +127,13 @@ struct PayToAnchor : public WitnessUnknown
     };
 };
 
+/** BIP 360 Pay-to-Merkle-Root: witness v2, 32-byte program = script tree Merkle root. */
+struct WitnessV2P2MR : public WitnessUnknown
+{
+    WitnessV2P2MR() : WitnessUnknown(2, std::vector<unsigned char>(uint256::size())) {}
+    explicit WitnessV2P2MR(const uint256& merkle_root) : WitnessUnknown(2, std::vector<unsigned char>(merkle_root.begin(), merkle_root.end())) {}
+};
+
 /**
  * A txout script categorized into standard templates.
  *  * CNoDestination: Optionally a script, no corresponding address.
@@ -137,10 +144,11 @@ struct PayToAnchor : public WitnessUnknown
  *  * WitnessV0KeyHash: TxoutType::WITNESS_V0_KEYHASH destination (P2WPKH address)
  *  * WitnessV1Taproot: TxoutType::WITNESS_V1_TAPROOT destination (P2TR address)
  *  * PayToAnchor: TxoutType::ANCHOR destination (P2A address)
+ *  * WitnessV2P2MR: TxoutType::WITNESS_V2_P2MR destination (P2MR address, BIP 360)
  *  * WitnessUnknown: TxoutType::WITNESS_UNKNOWN destination (P2W??? address)
  *  A CTxDestination is the internal data type encoded in a bitcoin address
  */
-using CTxDestination = std::variant<CNoDestination, PubKeyDestination, PKHash, ScriptHash, WitnessV0ScriptHash, WitnessV0KeyHash, WitnessV1Taproot, PayToAnchor, WitnessUnknown>;
+using CTxDestination = std::variant<CNoDestination, PubKeyDestination, PKHash, ScriptHash, WitnessV0ScriptHash, WitnessV0KeyHash, WitnessV1Taproot, PayToAnchor, WitnessV2P2MR, WitnessUnknown>;
 
 /** Check whether a CTxDestination corresponds to one with an address. */
 bool IsValidDestination(const CTxDestination& dest);

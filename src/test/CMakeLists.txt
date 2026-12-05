@@ -96,6 +96,7 @@ add_executable(test_bitcoin
   script_p2sh_tests.cpp
   script_parse_tests.cpp
   script_segwit_tests.cpp
+  script_p2mr_tests.cpp
   script_standard_tests.cpp
   script_tests.cpp
   scriptnum_tests.cpp
@@ -146,6 +147,7 @@ include(TargetDataSources)
 target_json_data_sources(test_bitcoin
   data/base58_encode_decode.json
   data/bip341_wallet_vectors.json
+  data/bip360_vectors.json
   data/blockfilters.json
   data/key_io_invalid.json
   data/key_io_valid.json

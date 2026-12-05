@@ -534,6 +534,7 @@ static RPCMethod decodescript()
         case TxoutType::NULL_DATA:
         case TxoutType::SCRIPTHASH:
         case TxoutType::WITNESS_UNKNOWN:
+        case TxoutType::WITNESS_V2_P2MR:
         case TxoutType::WITNESS_V1_TAPROOT:
         case TxoutType::ANCHOR:
             // Should not be wrapped
@@ -575,6 +576,7 @@ static RPCMethod decodescript()
             case TxoutType::NULL_DATA:
             case TxoutType::SCRIPTHASH:
             case TxoutType::WITNESS_UNKNOWN:
+            case TxoutType::WITNESS_V2_P2MR:
             case TxoutType::WITNESS_V0_KEYHASH:
             case TxoutType::WITNESS_V0_SCRIPTHASH:
             case TxoutType::WITNESS_V1_TAPROOT:
