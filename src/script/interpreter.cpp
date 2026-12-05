@@ -362,13 +362,11 @@ static constexpr bool IsTapscriptSigVersion(SigVersion sigversion)
 
 static bool IsLargeElement(const valtype& v) { return v.size() > MAX_SCRIPT_ELEMENT_SIZE; }
 
-/** Hook for the ML-DSA signature opcodes (Task 5: OP_CHECKSIG_MLDSA 0xbf, OP_CHECKSIGADD_MLDSA 0xc0), the only
- *  opcodes allowed to consume a large element. Empty for now: 0xbf/0xc0 are still OP_SUCCESSx and never reach
- *  EvalScript. */
+/** The ML-DSA signature opcodes (OP_CHECKSIG_MLDSA 0xbf, OP_CHECKSIGADD_MLDSA 0xc0) are the only opcodes allowed to
+ *  consume a large element (an ML-DSA public key or signature). */
 static constexpr bool IsMldsaLargeElementConsumer(opcodetype opcode)
 {
-    (void)opcode;
-    return false;
+    return opcode == OP_CHECKSIG_MLDSA || opcode == OP_CHECKSIGADD_MLDSA;
 }
 
 /** Large-element fence for hybrid tapscript (leaf version 0xc4).
@@ -484,6 +482,56 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
     } else {
         /*
          *  New public key version softforks should be defined before this `else` block.
+         *  Generally, the new code should not do anything but failing the script execution. To avoid
+         *  consensus bugs, it should not modify any existing values (including `success`).
+         */
+        if ((flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE) != 0) {
+            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE);
+        }
+    }
+
+    return true;
+}
+
+/** Helper for OP_CHECKSIG_MLDSA and OP_CHECKSIGADD_MLDSA (hybrid tapscript only). Mirrors EvalChecksigTapscript.
+ *
+ * A return value of false means the script fails entirely. When true is returned, the
+ * success variable indicates whether the signature check itself succeeded.
+ */
+static bool EvalChecksigMldsa(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
+{
+    assert(sigversion == SigVersion::HYBRID_TAPSCRIPT);
+
+    /*
+     *  The following validation sequence is consensus critical. Please note how --
+     *    the validation weight is deducted before any other rule, including the signature check;
+     *    upgradable public key versions precede other rules;
+     *    the script execution fails when using empty signature with empty public key;
+     *    the script execution fails when using non-empty invalid signature.
+     */
+    const std::optional<mldsa::ParamSet> param_set{mldsa::ParamSetFromPubKeySize(pubkey.size())};
+    success = !sig.empty();
+    if (success) {
+        // Per-parameter-set validation weight. Passing with an unknown (upgradable) public key type, or failing on
+        // an empty public key, costs the same as a BIP 342 signature opcode.
+        int64_t weight{VALIDATION_WEIGHT_PER_SIGOP_PASSED};
+        if (param_set == mldsa::ParamSet::MLDSA44) weight = VALIDATION_WEIGHT_PER_MLDSA44_SIGOP;
+        if (param_set == mldsa::ParamSet::MLDSA87) weight = VALIDATION_WEIGHT_PER_MLDSA87_SIGOP;
+        assert(execdata.m_validation_weight_left_init);
+        execdata.m_validation_weight_left -= weight;
+        if (execdata.m_validation_weight_left < 0) {
+            return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
+        }
+    }
+    if (pubkey.size() == 0) {
+        return set_error(serror, SCRIPT_ERR_MLDSA_PUBKEY_EMPTY);
+    } else if (param_set) {
+        if (success && !checker.CheckMLDSASignature(sig, pubkey, sigversion, execdata, serror)) {
+            return false; // serror is set
+        }
+    } else {
+        /*
+         *  New ML-DSA public key types (e.g. ML-DSA-65) should be defined before this `else` block.
          *  Generally, the new code should not do anything but failing the script execution. To avoid
          *  consensus bugs, it should not modify any existing values (including `success`).
          */
@@ -1222,6 +1270,46 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 }
                 break;
 
+                case OP_CHECKSIG_MLDSA:
+                {
+                    // OP_CHECKSIG_MLDSA is only available in hybrid tapscript (OP_SUCCESSx in other tapscript leaves)
+                    if (sigversion != SigVersion::HYBRID_TAPSCRIPT) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+
+                    // (sig pubkey -- bool)
+                    if (stack.size() < 2) return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+
+                    const valtype& sig = stacktop(-2);
+                    const valtype& pubkey = stacktop(-1);
+
+                    bool success = true;
+                    if (!EvalChecksigMldsa(sig, pubkey, execdata, flags, checker, sigversion, serror, success)) return false;
+                    popstack(stack);
+                    popstack(stack);
+                    stack.push_back(success ? vchTrue : vchFalse);
+                }
+                break;
+
+                case OP_CHECKSIGADD_MLDSA:
+                {
+                    // OP_CHECKSIGADD_MLDSA is only available in hybrid tapscript (OP_SUCCESSx in other tapscript leaves)
+                    if (sigversion != SigVersion::HYBRID_TAPSCRIPT) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+
+                    // (sig num pubkey -- num)
+                    if (stack.size() < 3) return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+
+                    const valtype& sig = stacktop(-3);
+                    const CScriptNum num(stacktop(-2), fRequireMinimal);
+                    const valtype& pubkey = stacktop(-1);
+
+                    bool success = true;
+                    if (!EvalChecksigMldsa(sig, pubkey, execdata, flags, checker, sigversion, serror, success)) return false;
+                    popstack(stack);
+                    popstack(stack);
+                    popstack(stack);
+                    stack.push_back((num + (success ? 1 : 0)).getvch());
+                }
+                break;
+
                 case OP_CHECKMULTISIG:
                 case OP_CHECKMULTISIGVERIFY:
                 {
@@ -1602,22 +1690,19 @@ static bool HandleMissingData(MissingDataBehavior mdb)
 }
 
 template<typename T>
-bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, const T& tx_to, uint32_t in_pos, uint8_t hash_type, SigVersion sigversion, const PrecomputedTransactionData& cache, MissingDataBehavior mdb)
+bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, const T& tx_to, uint32_t in_pos, uint8_t hash_type, SigVersion sigversion, const PrecomputedTransactionData& cache, MissingDataBehavior mdb, uint8_t key_version)
 {
-    uint8_t ext_flag, key_version;
+    uint8_t ext_flag;
     switch (sigversion) {
     case SigVersion::TAPROOT:
         ext_flag = 0;
-        // key_version is not used and left uninitialized.
+        // key_version is not used.
         break;
     case SigVersion::TAPSCRIPT:
     case SigVersion::HYBRID_TAPSCRIPT:
         ext_flag = 1;
-        // key_version must be 0 for now, representing the current version of
-        // 32-byte public keys in the tapscript signature opcode execution.
-        // An upgradable public key version (with a size not 32-byte) may
-        // request a different key_version with a new sigversion.
-        key_version = 0;
+        // key_version is 0x00 for 32-byte Schnorr public keys and MLDSA_KEY_VERSION (0x02) for ML-DSA
+        // public keys in hybrid tapscript; it is chosen by the caller.
         break;
     default:
         assert(false);
@@ -1857,10 +1942,43 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(std::span<cons
     }
     uint256 sighash;
     if (!this->txdata) return HandleMissingData(m_mdb);
-    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb)) {
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb, /*key_version=*/0x00)) {
         return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
     }
     if (!VerifySchnorrSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG);
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifyMLDSASignature(mldsa::ParamSet ps, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    return mldsa::Verify(ps, pubkey, sig, sighash);
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckMLDSASignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    assert(sigversion == SigVersion::HYBRID_TAPSCRIPT);
+    // ML-DSA public keys are 1312 (ML-DSA-44) or 2592 (ML-DSA-87) bytes. The caller is responsible for enforcing this.
+    const std::optional<mldsa::ParamSet> param_set{mldsa::ParamSetFromPubKeySize(pubkey.size())};
+    assert(param_set);
+    // As for Schnorr in tapscript, empty signatures are handled in EvalChecksigMldsa, which won't invoke
+    // CheckMLDSASignature in that case. Otherwise the signature is exactly the parameter set's signature
+    // length, optionally followed by a sighash type byte.
+    const size_t sig_size{mldsa::SigSize(*param_set)};
+    if (sig.size() != sig_size && sig.size() != sig_size + 1) return set_error(serror, SCRIPT_ERR_MLDSA_SIG_SIZE);
+
+    uint8_t hashtype = SIGHASH_DEFAULT;
+    if (sig.size() == sig_size + 1) {
+        hashtype = SpanPopBack(sig);
+        if (hashtype == SIGHASH_DEFAULT) return set_error(serror, SCRIPT_ERR_MLDSA_SIG_HASHTYPE);
+    }
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb, MLDSA_KEY_VERSION)) {
+        return set_error(serror, SCRIPT_ERR_MLDSA_SIG_HASHTYPE);
+    }
+    if (!VerifyMLDSASignature(*param_set, sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_MLDSA_SIG);
     return true;
 }
 
@@ -1966,7 +2084,9 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
                 return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
             }
             // New opcodes will be listed here. May use a different sigversion to modify existing opcodes.
-            if (IsOpSuccess(opcode)) {
+            // In hybrid tapscript (leaf version 0xc4), OP_SUCCESS187/192 are OP_CHECKSIG_MLDSA/OP_CHECKSIGADD_MLDSA.
+            const bool is_mldsa_opcode{sigversion == SigVersion::HYBRID_TAPSCRIPT && (opcode == OP_CHECKSIG_MLDSA || opcode == OP_CHECKSIGADD_MLDSA)};
+            if (IsOpSuccess(opcode) && !is_mldsa_opcode) {
                 if (flags & SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS) {
                     return set_error(serror, SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
                 }

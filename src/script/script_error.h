@@ -93,6 +93,12 @@ typedef enum ScriptError_t
     SCRIPT_ERR_HYBRID_LARGE_ELEMENT,
     SCRIPT_ERR_HYBRID_ELEMENT_SIZE,
 
+    /* ML-DSA signature opcodes (hybrid tapscript) */
+    SCRIPT_ERR_MLDSA_SIG_SIZE,
+    SCRIPT_ERR_MLDSA_SIG_HASHTYPE,
+    SCRIPT_ERR_MLDSA_SIG,
+    SCRIPT_ERR_MLDSA_PUBKEY_EMPTY,
+
     SCRIPT_ERR_ERROR_COUNT
 } ScriptError;
 

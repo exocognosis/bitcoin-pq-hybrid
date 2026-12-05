@@ -2,20 +2,25 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// Hybrid tapscript (leaf version 0xc4, P2MR only): element-size limits and the large-element fence.
+// Hybrid tapscript (leaf version 0xc4, P2MR only): element-size limits, the large-element fence and the
+// ML-DSA signature opcodes.
 
+#include <crypto/mldsa.h>
 #include <key.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <script/script_error.h>
+#include <script/sigcache.h>
 #include <script/signingprovider.h>
+#include <serialize.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <array>
 #include <vector>
 
 namespace {
@@ -72,6 +77,91 @@ ScriptError RunHybrid(const CScript& script, const std::vector<valtype>& items, 
 {
     return VerifySpend(MakeP2MRSpend(LEAF_VERSION_HYBRID, script, items), flags);
 }
+
+//! BIP 342 signature message for input 0 of `s`, executing `script` as a 0xc4 leaf (no codeseparator, no annex).
+uint256 HybridSighash(const Spend& s, const CScript& script, uint8_t hash_type, uint8_t key_version)
+{
+    const CTransaction tx{s.tx};
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>{s.prevout});
+    ScriptExecutionData execdata;
+    execdata.m_annex_init = true;
+    execdata.m_annex_present = false;
+    execdata.m_tapleaf_hash_init = true;
+    execdata.m_tapleaf_hash = ComputeTapleafHash(LEAF_VERSION_HYBRID, script);
+    execdata.m_codeseparator_pos_init = true;
+    execdata.m_codeseparator_pos = 0xFFFFFFFF;
+    uint256 sighash;
+    BOOST_REQUIRE(SignatureHashSchnorr(sighash, execdata, tx, 0, hash_type, SigVersion::HYBRID_TAPSCRIPT, txdata, MissingDataBehavior::FAIL, key_version));
+    return sighash;
+}
+
+//! Deterministic ML-DSA test key.
+struct MldsaKey {
+    mldsa::ParamSet ps;
+    std::array<unsigned char, 32> seed;
+    valtype pk;
+
+    MldsaKey(mldsa::ParamSet ps_in, unsigned char tag) : ps{ps_in}
+    {
+        seed.fill(tag);
+        valtype unused_sig;
+        BOOST_REQUIRE(mldsa::SignForTest(ps, seed, uint256::ZERO, unused_sig, pk));
+    }
+
+    //! Signature over msg, with the sighash byte appended unless hash_type is SIGHASH_DEFAULT.
+    valtype Sign(const uint256& msg, uint8_t hash_type = SIGHASH_DEFAULT) const
+    {
+        valtype sig, pk_out;
+        BOOST_REQUIRE(mldsa::SignForTest(ps, seed, msg, sig, pk_out));
+        BOOST_REQUIRE(pk_out == pk);
+        if (hash_type != SIGHASH_DEFAULT) sig.push_back(hash_type);
+        return sig;
+    }
+};
+
+valtype SchnorrSign(const CKey& key, const uint256& msg, uint8_t hash_type = SIGHASH_DEFAULT)
+{
+    valtype sig(64);
+    BOOST_REQUIRE(key.SignSchnorr(msg, sig, nullptr, uint256::ONE));
+    if (hash_type != SIGHASH_DEFAULT) sig.push_back(hash_type);
+    return sig;
+}
+
+//! Spend `s` with `items` (bottom first) placed below the script and control block.
+ScriptError RunWith(Spend s, const std::vector<valtype>& items, script_verify_flags flags = HYBRID_FLAGS)
+{
+    auto& stack{s.tx.vin[0].scriptWitness.stack};
+    stack.insert(stack.begin(), items.begin(), items.end());
+    return VerifySpend(s, flags);
+}
+
+//! Template T1: <ec_xonly> OP_CHECKSIGVERIFY <mldsa_pk> OP_CHECKSIG_MLDSA.
+struct T1 {
+    CKey ec{GenerateRandomKey()};
+    MldsaKey pq;
+    CScript script;
+    Spend spend;
+
+    explicit T1(mldsa::ParamSet ps) : pq{ps, 0x11}
+    {
+        script = CScript() << ToByteVector(XOnlyPubKey{ec.GetPubKey()}) << OP_CHECKSIGVERIFY << pq.pk << OP_CHECKSIG_MLDSA;
+        spend = MakeP2MRSpend(LEAF_VERSION_HYBRID, script, {});
+    }
+
+    valtype EcSig(uint8_t hash_type = SIGHASH_DEFAULT) const
+    {
+        return SchnorrSign(ec, HybridSighash(spend, script, hash_type, /*key_version=*/0x00), hash_type);
+    }
+    valtype PqSig(uint8_t hash_type = SIGHASH_DEFAULT, uint8_t key_version = MLDSA_KEY_VERSION) const
+    {
+        return pq.Sign(HybridSighash(spend, script, hash_type, key_version), hash_type);
+    }
+    ScriptError Run(const valtype& pq_sig, const valtype& ec_sig, script_verify_flags flags = HYBRID_FLAGS) const
+    {
+        return RunWith(spend, {pq_sig, ec_sig}, flags);
+    }
+};
 
 #define CHECK_ERR(expr, expected) BOOST_CHECK_MESSAGE((expr) == (expected), #expr " -> " << ScriptErrorString(expr) << ", want " << ScriptErrorString(expected))
 
@@ -226,11 +316,17 @@ BOOST_AUTO_TEST_CASE(hybrid_tapscript_rules_apply)
     CHECK_ERR(RunHybrid(CScript() << OP_IF << OP_1 << OP_ENDIF, {valtype{2}}), SCRIPT_ERR_TAPSCRIPT_MINIMALIF);
     CHECK_ERR(RunHybrid(CScript() << OP_0 << OP_0 << OP_CHECKMULTISIG, {}), SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG);
     CHECK_ERR(RunHybrid(CScript() << OP_0 << OP_CHECKSIG, {SMALL}), SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
-    // 0xbf and 0xc0 are reserved for the ML-DSA opcodes and are still OP_SUCCESS here; OP_SUCCESS
+    // The remaining OP_SUCCESSx codepoints (here the neighbours of 0xbf/0xc0) are still OP_SUCCESS; OP_SUCCESS
     // overrides the element-size limit as in BIP 342.
-    for (const auto op : {static_cast<opcodetype>(0xbf), static_cast<opcodetype>(0xc0)}) {
+    for (const auto op : {static_cast<opcodetype>(0xbe), static_cast<opcodetype>(0xc1)}) {
         CHECK_ERR(RunHybrid(CScript() << OP_RETURN << op, {Large(MAX_HYBRID_ELEMENT_SIZE + 1)}), SCRIPT_ERR_OK);
         CHECK_ERR(RunHybrid(CScript() << OP_RETURN << op, {}, HYBRID_FLAGS | SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS), SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
+    }
+    // 0xbf and 0xc0 are the ML-DSA opcodes in 0xc4: no longer OP_SUCCESS, so OP_RETURN executes and size limits apply.
+    for (const auto op : {OP_CHECKSIG_MLDSA, OP_CHECKSIGADD_MLDSA}) {
+        CHECK_ERR(RunHybrid(CScript() << OP_RETURN << op, {}), SCRIPT_ERR_OP_RETURN);
+        CHECK_ERR(RunHybrid(CScript() << OP_RETURN << op, {}, HYBRID_FLAGS | SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS), SCRIPT_ERR_OP_RETURN);
+        CHECK_ERR(RunHybrid(CScript() << OP_RETURN << op, {Large(MAX_HYBRID_ELEMENT_SIZE + 1)}), SCRIPT_ERR_HYBRID_ELEMENT_SIZE);
     }
 }
 
@@ -253,7 +349,7 @@ BOOST_AUTO_TEST_CASE(hybrid_schnorr_checksig)
     execdata.m_codeseparator_pos_init = true;
     execdata.m_codeseparator_pos = 0xFFFFFFFF;
     uint256 sighash;
-    BOOST_REQUIRE(SignatureHashSchnorr(sighash, execdata, tx, 0, SIGHASH_DEFAULT, SigVersion::TAPSCRIPT, txdata, MissingDataBehavior::FAIL));
+    BOOST_REQUIRE(SignatureHashSchnorr(sighash, execdata, tx, 0, SIGHASH_DEFAULT, SigVersion::TAPSCRIPT, txdata, MissingDataBehavior::FAIL, /*key_version=*/0x00));
     valtype sig(64);
     BOOST_REQUIRE(key.SignSchnorr(sighash, sig, nullptr, uint256::ONE));
 
@@ -262,6 +358,307 @@ BOOST_AUTO_TEST_CASE(hybrid_schnorr_checksig)
     // A corrupted signature fails the script (BIP 342: non-empty invalid signature).
     s.tx.vin[0].scriptWitness.stack[0][0] ^= 1;
     CHECK_ERR(VerifySpend(s, HYBRID_FLAGS), SCRIPT_ERR_SCHNORR_SIG);
+}
+
+// ---- ML-DSA opcodes (OP_CHECKSIG_MLDSA 0xbf, OP_CHECKSIGADD_MLDSA 0xc0) ----
+
+BOOST_AUTO_TEST_CASE(mldsa_opcodes_are_op_success_outside_hybrid)
+{
+    for (const auto op : {OP_CHECKSIG_MLDSA, OP_CHECKSIGADD_MLDSA}) {
+        // 0xc0 leaf in a P2MR output, with the hybrid flag set: still OP_SUCCESS.
+        const Spend p2mr{MakeP2MRSpend(TAPROOT_LEAF_TAPSCRIPT, CScript() << OP_RETURN << op, {})};
+        CHECK_ERR(VerifySpend(p2mr, HYBRID_FLAGS), SCRIPT_ERR_OK);
+        CHECK_ERR(VerifySpend(p2mr, HYBRID_FLAGS | SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS), SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
+
+        // P2TR tapscript leaf: still OP_SUCCESS.
+        const CScript script{CScript() << OP_RETURN << op};
+        const valtype script_bytes(script.begin(), script.end());
+        CKey key{GenerateRandomKey()};
+        TaprootBuilder builder;
+        builder.Add(/*depth=*/0, script_bytes, TAPROOT_LEAF_TAPSCRIPT, /*track=*/true);
+        builder.Finalize(XOnlyPubKey{key.GetPubKey()});
+        const auto spend_data{builder.GetSpendData()};
+        Spend p2tr;
+        p2tr.prevout = CTxOut{1000, CScript() << OP_1 << ToByteVector(builder.GetOutput())};
+        p2tr.tx.vin.resize(1);
+        p2tr.tx.vout.emplace_back(900, CScript() << OP_TRUE);
+        p2tr.tx.vin[0].scriptWitness.stack = {script_bytes, *spend_data.scripts.at({script_bytes, TAPROOT_LEAF_TAPSCRIPT}).begin()};
+        CHECK_ERR(VerifySpend(p2tr, HYBRID_FLAGS), SCRIPT_ERR_OK);
+        CHECK_ERR(VerifySpend(p2tr, HYBRID_FLAGS | SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS), SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
+
+        // Legacy script: an executed 0xbf/0xc0 is a bad opcode, as before.
+        ScriptError err;
+        BOOST_CHECK(!VerifyScript(CScript(), CScript() << OP_1 << OP_1 << OP_1 << op, nullptr, BASE_FLAGS, BaseSignatureChecker{}, &err));
+        CHECK_ERR(err, SCRIPT_ERR_BAD_OPCODE);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(t1_valid_44)
+{
+    const T1 t{mldsa::ParamSet::MLDSA44};
+    BOOST_CHECK_EQUAL(t.pq.pk.size(), mldsa::MLDSA44_PUBKEY_SIZE);
+    BOOST_CHECK_EQUAL(t.PqSig().size(), mldsa::MLDSA44_SIG_SIZE);
+    CHECK_ERR(t.Run(t.PqSig(), t.EcSig()), SCRIPT_ERR_OK);
+}
+
+BOOST_AUTO_TEST_CASE(t1_valid_87)
+{
+    const T1 t{mldsa::ParamSet::MLDSA87};
+    BOOST_CHECK_EQUAL(t.pq.pk.size(), mldsa::MLDSA87_PUBKEY_SIZE);
+    BOOST_CHECK_EQUAL(t.PqSig().size(), mldsa::MLDSA87_SIG_SIZE);
+    CHECK_ERR(t.Run(t.PqSig(), t.EcSig()), SCRIPT_ERR_OK);
+}
+
+BOOST_AUTO_TEST_CASE(t1_missing_mldsa)
+{
+    // Empty ML-DSA signature pushes 0 (no script failure inside the opcode).
+    const T1 t{mldsa::ParamSet::MLDSA44};
+    CHECK_ERR(t.Run({}, t.EcSig()), SCRIPT_ERR_EVAL_FALSE);
+}
+
+BOOST_AUTO_TEST_CASE(t1_missing_schnorr)
+{
+    const T1 t{mldsa::ParamSet::MLDSA44};
+    CHECK_ERR(t.Run(t.PqSig(), {}), SCRIPT_ERR_CHECKSIGVERIFY);
+}
+
+BOOST_AUTO_TEST_CASE(bad_mldsa_sig)
+{
+    for (const auto ps : {mldsa::ParamSet::MLDSA44, mldsa::ParamSet::MLDSA87}) {
+        const T1 t{ps};
+        valtype sig{t.PqSig()};
+        sig[100] ^= 0x01;
+        CHECK_ERR(t.Run(sig, t.EcSig()), SCRIPT_ERR_MLDSA_SIG);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sig_size_mismatch_87_pk_44_sig)
+{
+    // A valid-looking ML-DSA-44 signature (2420 B) against an ML-DSA-87 key.
+    const T1 t87{mldsa::ParamSet::MLDSA87};
+    const MldsaKey k44{mldsa::ParamSet::MLDSA44, 0x22};
+    const valtype sig44{k44.Sign(HybridSighash(t87.spend, t87.script, SIGHASH_DEFAULT, MLDSA_KEY_VERSION))};
+    CHECK_ERR(t87.Run(sig44, t87.EcSig()), SCRIPT_ERR_MLDSA_SIG_SIZE);
+    // Sizes other than SigSize and SigSize + 1 are rejected for both parameter sets.
+    const T1 t44{mldsa::ParamSet::MLDSA44};
+    for (const size_t size : {size_t{1}, size_t{64}, mldsa::MLDSA44_SIG_SIZE - 1, mldsa::MLDSA44_SIG_SIZE + 2}) {
+        CHECK_ERR(t44.Run(valtype(size, 0x01), t44.EcSig()), SCRIPT_ERR_MLDSA_SIG_SIZE);
+    }
+    CHECK_ERR(t87.Run(valtype(mldsa::MLDSA87_SIG_SIZE + 2, 0x01), t87.EcSig()), SCRIPT_ERR_MLDSA_SIG_SIZE);
+}
+
+BOOST_AUTO_TEST_CASE(explicit_sighash_0x00)
+{
+    // 2421 bytes ending in 0x00: an explicit SIGHASH_DEFAULT byte is invalid, as for BIP 342 Schnorr signatures.
+    const T1 t{mldsa::ParamSet::MLDSA44};
+    valtype sig{t.PqSig()};
+    sig.push_back(0x00);
+    BOOST_CHECK_EQUAL(sig.size(), mldsa::MLDSA44_SIG_SIZE + 1);
+    CHECK_ERR(t.Run(sig, t.EcSig()), SCRIPT_ERR_MLDSA_SIG_HASHTYPE);
+    // Undefined hash types are rejected too.
+    for (const uint8_t hash_type : {uint8_t{0x04}, uint8_t{0x80}, uint8_t{0x84}}) {
+        valtype bad{t.PqSig()};
+        bad.push_back(hash_type);
+        CHECK_ERR(t.Run(bad, t.EcSig()), SCRIPT_ERR_MLDSA_SIG_HASHTYPE);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sighash_all_byte_ok)
+{
+    for (const auto ps : {mldsa::ParamSet::MLDSA44, mldsa::ParamSet::MLDSA87}) {
+        const T1 t{ps};
+        const valtype sig{t.PqSig(SIGHASH_ALL)};
+        BOOST_CHECK_EQUAL(sig.size(), mldsa::SigSize(ps) + 1);
+        BOOST_CHECK_EQUAL(sig.back(), SIGHASH_ALL);
+        CHECK_ERR(t.Run(sig, t.EcSig()), SCRIPT_ERR_OK);
+        // The sighash byte is committed to: a SIGHASH_ALL signature relabelled as SIGHASH_DEFAULT fails.
+        CHECK_ERR(t.Run(valtype(sig.begin(), sig.end() - 1), t.EcSig()), SCRIPT_ERR_MLDSA_SIG);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sighash_none_consensus_ok)
+{
+    // Consensus accepts every BIP 342 hash type; only policy restricts 0xc4 leaves to DEFAULT/ALL.
+    const T1 t{mldsa::ParamSet::MLDSA44};
+    for (const uint8_t hash_type : {uint8_t{SIGHASH_NONE}, uint8_t{SIGHASH_SINGLE}, uint8_t{SIGHASH_ALL | SIGHASH_ANYONECANPAY}}) {
+        CHECK_ERR(t.Run(t.PqSig(hash_type), t.EcSig()), SCRIPT_ERR_OK);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(empty_pubkey)
+{
+    CHECK_ERR(RunHybrid(CScript() << OP_0 << OP_CHECKSIG_MLDSA, {SMALL}), SCRIPT_ERR_MLDSA_PUBKEY_EMPTY);
+    CHECK_ERR(RunHybrid(CScript() << OP_0 << OP_CHECKSIG_MLDSA, {valtype{}}), SCRIPT_ERR_MLDSA_PUBKEY_EMPTY);
+    CHECK_ERR(RunHybrid(CScript() << OP_0 << OP_0 << OP_CHECKSIGADD_MLDSA, {SMALL}), SCRIPT_ERR_MLDSA_PUBKEY_EMPTY);
+}
+
+BOOST_AUTO_TEST_CASE(unknown_pubkey_1952)
+{
+    // Unknown key type (e.g. a future ML-DSA-65 key): success with any non-empty signature (upgrade hook).
+    const CScript script{CScript() << valtype(1952, 0x42) << OP_CHECKSIG_MLDSA};
+    CHECK_ERR(RunHybrid(script, {SMALL}), SCRIPT_ERR_OK);
+    CHECK_ERR(RunHybrid(script, {valtype{}}), SCRIPT_ERR_EVAL_FALSE);
+    CHECK_ERR(RunHybrid(script, {SMALL}, HYBRID_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE), SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE);
+    // A 32-byte key is not a Schnorr key here: it is an unknown ML-DSA key type too.
+    CHECK_ERR(RunHybrid(CScript() << valtype(32, 0x42) << OP_CHECKSIG_MLDSA, {SMALL}), SCRIPT_ERR_OK);
+    // CHECKSIGADD_MLDSA with an unknown key type counts the signature.
+    CHECK_ERR(RunHybrid(CScript() << OP_5 << valtype(1952, 0x42) << OP_CHECKSIGADD_MLDSA << OP_6 << OP_NUMEQUAL, {SMALL}), SCRIPT_ERR_OK);
+}
+
+BOOST_AUTO_TEST_CASE(key_version_binding)
+{
+    // An ML-DSA signature over the Schnorr message (key_version 0x00) does not verify: key_version must be 0x02.
+    for (const auto ps : {mldsa::ParamSet::MLDSA44, mldsa::ParamSet::MLDSA87}) {
+        const T1 t{ps};
+        CHECK_ERR(t.Run(t.PqSig(SIGHASH_DEFAULT, /*key_version=*/0x00), t.EcSig()), SCRIPT_ERR_MLDSA_SIG);
+        CHECK_ERR(t.Run(t.PqSig(SIGHASH_ALL, /*key_version=*/0x00), t.EcSig()), SCRIPT_ERR_MLDSA_SIG);
+    }
+    BOOST_CHECK_EQUAL(MLDSA_KEY_VERSION, 0x02);
+}
+
+BOOST_AUTO_TEST_CASE(t2_2of3)
+{
+    std::vector<CKey> ec;
+    std::vector<MldsaKey> pq;
+    CScript script;
+    for (int i = 0; i < 3; ++i) {
+        ec.push_back(GenerateRandomKey());
+        script << ToByteVector(XOnlyPubKey{ec.back().GetPubKey()}) << (i == 0 ? OP_CHECKSIG : OP_CHECKSIGADD);
+    }
+    script << OP_2 << OP_NUMEQUALVERIFY;
+    for (int i = 0; i < 3; ++i) {
+        pq.emplace_back(mldsa::ParamSet::MLDSA44, static_cast<unsigned char>(0x30 + i));
+        script << pq.back().pk << (i == 0 ? OP_CHECKSIG_MLDSA : OP_CHECKSIGADD_MLDSA);
+    }
+    script << OP_2 << OP_NUMEQUAL;
+
+    const Spend s{MakeP2MRSpend(LEAF_VERSION_HYBRID, script, {})};
+    const uint256 ec_msg{HybridSighash(s, script, SIGHASH_DEFAULT, 0x00)};
+    const uint256 pq_msg{HybridSighash(s, script, SIGHASH_DEFAULT, MLDSA_KEY_VERSION)};
+    const auto ec_sig{[&](int i) { return SchnorrSign(ec[i], ec_msg); }};
+    const auto pq_sig{[&](int i) { return pq[i].Sign(pq_msg); }};
+
+    // Stack, bottom first: pq3 pq2 pq1 ec3 ec2 ec1.
+    CHECK_ERR(RunWith(s, {valtype{}, pq_sig(1), pq_sig(0), ec_sig(2), valtype{}, ec_sig(0)}), SCRIPT_ERR_OK);
+    CHECK_ERR(RunWith(s, {pq_sig(2), valtype{}, pq_sig(0), valtype{}, ec_sig(1), ec_sig(0)}), SCRIPT_ERR_OK);
+    // 2 EC + 1 PQ: the PQ quorum is not met.
+    CHECK_ERR(RunWith(s, {valtype{}, valtype{}, pq_sig(0), ec_sig(2), valtype{}, ec_sig(0)}), SCRIPT_ERR_EVAL_FALSE);
+    // 1 EC + 2 PQ: the EC quorum is not met.
+    CHECK_ERR(RunWith(s, {valtype{}, pq_sig(1), pq_sig(0), valtype{}, valtype{}, ec_sig(0)}), SCRIPT_ERR_NUMEQUALVERIFY);
+    // A PQ signature under the wrong key fails the script.
+    CHECK_ERR(RunWith(s, {valtype{}, pq_sig(0), pq_sig(1), ec_sig(2), valtype{}, ec_sig(0)}), SCRIPT_ERR_MLDSA_SIG);
+}
+
+namespace {
+//! <xonly> (OP_2DUP OP_CHECKSIGVERIFY)*k OP_CHECKSIGVERIFY <pq> OP_CHECKSIG_MLDSA: k + 1 Schnorr checks, then one ML-DSA check.
+CScript BudgetScript(const CKey& ec, const MldsaKey& pq, int k)
+{
+    CScript script;
+    script << ToByteVector(XOnlyPubKey{ec.GetPubKey()});
+    for (int i = 0; i < k; ++i) script << OP_2DUP << OP_CHECKSIGVERIFY;
+    script << OP_CHECKSIGVERIFY << pq.pk << OP_CHECKSIG_MLDSA;
+    return script;
+}
+
+//! Budget left for the ML-DSA check after the k + 1 Schnorr checks: 50 + witness size - 50 * (k + 1).
+int64_t BudgetLeftBeforeMldsa(const CKey& ec, const MldsaKey& pq, int k)
+{
+    const Spend s{MakeP2MRSpend(LEAF_VERSION_HYBRID, BudgetScript(ec, pq, k), {})};
+    std::vector<valtype> stack{valtype(mldsa::SigSize(pq.ps)), valtype(64)};
+    stack.insert(stack.end(), s.tx.vin[0].scriptWitness.stack.begin(), s.tx.vin[0].scriptWitness.stack.end());
+    return int64_t(::GetSerializeSize(stack)) + VALIDATION_WEIGHT_OFFSET - VALIDATION_WEIGHT_PER_SIGOP_PASSED * (k + 1);
+}
+
+ScriptError RunBudget(const CKey& ec, const MldsaKey& pq, int k, bool corrupt_pq_sig)
+{
+    const CScript script{BudgetScript(ec, pq, k)};
+    const Spend s{MakeP2MRSpend(LEAF_VERSION_HYBRID, script, {})};
+    valtype pq_sig{pq.Sign(HybridSighash(s, script, SIGHASH_DEFAULT, MLDSA_KEY_VERSION))};
+    if (corrupt_pq_sig) pq_sig[0] ^= 1;
+    return RunWith(s, {pq_sig, SchnorrSign(ec, HybridSighash(s, script, SIGHASH_DEFAULT, 0x00))});
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(budget_exhausted)
+{
+    // Each ML-DSA check consumes its own (uncopyable) >= 1312-byte key and >= 2420-byte signature, which pay more
+    // into the budget than the check costs. So the budget is drained with cheap, copyable Schnorr checks first and
+    // the ML-DSA check is the one that tips it over. k is derived from the constants, not hard-coded.
+    const CKey ec{GenerateRandomKey()};
+    for (const auto& [ps, cost] : {std::pair{mldsa::ParamSet::MLDSA44, VALIDATION_WEIGHT_PER_MLDSA44_SIGOP},
+                                   std::pair{mldsa::ParamSet::MLDSA87, VALIDATION_WEIGHT_PER_MLDSA87_SIGOP}}) {
+        const MldsaKey pq{ps, 0x44};
+        int k_fail{0};
+        while (BudgetLeftBeforeMldsa(ec, pq, k_fail) >= cost) ++k_fail;
+        BOOST_REQUIRE(k_fail > 0);
+        // At k_fail the Schnorr checks still fit; only the ML-DSA deduction exhausts the budget.
+        BOOST_REQUIRE(BudgetLeftBeforeMldsa(ec, pq, k_fail) >= 0);
+        BOOST_TEST_MESSAGE("ML-DSA cost " << cost << ": k_fail = " << k_fail);
+        CHECK_ERR(RunBudget(ec, pq, k_fail - 1, /*corrupt_pq_sig=*/false), SCRIPT_ERR_OK);
+        CHECK_ERR(RunBudget(ec, pq, k_fail, /*corrupt_pq_sig=*/false), SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
+        // The weight is deducted before verification: an invalid signature fails on the budget, not on MLDSA_SIG.
+        CHECK_ERR(RunBudget(ec, pq, k_fail, /*corrupt_pq_sig=*/true), SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
+        CHECK_ERR(RunBudget(ec, pq, k_fail - 1, /*corrupt_pq_sig=*/true), SCRIPT_ERR_MLDSA_SIG);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(budget_exhausted_unknown_key_type)
+{
+    // Many OP_CHECKSIG_MLDSA with a copyable 1-byte (unknown type) key and signature on a tiny witness. Like BIP 342
+    // upgradable keys, each passing check costs VALIDATION_WEIGHT_PER_SIGOP_PASSED.
+    const auto script{[](int n) {
+        CScript script;
+        for (int i = 0; i < n; ++i) script << OP_DUP << OP_DUP << OP_CHECKSIG_MLDSA << OP_VERIFY;
+        return script;
+    }};
+    const auto budget{[&](int n) {
+        const Spend s{MakeP2MRSpend(LEAF_VERSION_HYBRID, script(n), {SMALL})};
+        return int64_t(::GetSerializeSize(s.tx.vin[0].scriptWitness.stack)) + VALIDATION_WEIGHT_OFFSET;
+    }};
+    int n_fail{1};
+    while (budget(n_fail) - VALIDATION_WEIGHT_PER_SIGOP_PASSED * n_fail >= 0) ++n_fail;
+    CHECK_ERR(RunHybrid(script(n_fail - 1), {SMALL}), SCRIPT_ERR_OK);
+    CHECK_ERR(RunHybrid(script(n_fail), {SMALL}), SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
+}
+
+BOOST_AUTO_TEST_CASE(large_elements_consumed_by_mldsa_ops)
+{
+    // The fence lets the ML-DSA opcodes consume a large key and signature, and only them: OP_CHECKSIG on the same
+    // elements is fenced.
+    const T1 t{mldsa::ParamSet::MLDSA44};
+    CHECK_ERR(RunHybrid(CScript() << t.pq.pk << OP_CHECKSIG, {t.PqSig()}), SCRIPT_ERR_HYBRID_LARGE_ELEMENT);
+    // CHECKSIGADD_MLDSA with a large signature below n.
+    CHECK_ERR(RunHybrid(CScript() << OP_0 << valtype(1952, 0x42) << OP_CHECKSIGADD_MLDSA, {Large(MAX_HYBRID_ELEMENT_SIZE)}), SCRIPT_ERR_OK);
+}
+
+BOOST_AUTO_TEST_CASE(mldsa_sigcache_domain)
+{
+    // ML-DSA results are cached under their own salted domain: a Schnorr-domain entry over the same bytes never
+    // satisfies an ML-DSA lookup.
+    const T1 t{mldsa::ParamSet::MLDSA44};
+    const valtype pq_sig{t.PqSig()};
+    const uint256 msg{HybridSighash(t.spend, t.script, SIGHASH_DEFAULT, MLDSA_KEY_VERSION)};
+
+    SignatureCache cache{1 << 20};
+    uint256 entry_mldsa, entry_schnorr;
+    cache.ComputeEntryMLDSA(entry_mldsa, msg, pq_sig, t.pq.pk);
+    cache.ComputeEntrySchnorr(entry_schnorr, msg, pq_sig, XOnlyPubKey{std::span{t.pq.pk}.first<32>()});
+    BOOST_CHECK(entry_mldsa != entry_schnorr);
+    BOOST_CHECK(!cache.Get(entry_mldsa, /*erase=*/false));
+
+    Spend s{t.spend};
+    s.tx.vin[0].scriptWitness.stack.insert(s.tx.vin[0].scriptWitness.stack.begin(), {pq_sig, t.EcSig()});
+    const CTransaction tx{s.tx};
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>{s.prevout});
+    ScriptError err;
+    const CachingTransactionSignatureChecker storing{&tx, 0, s.prevout.nValue, /*storeIn=*/true, cache, txdata};
+    BOOST_CHECK(VerifyScript(tx.vin[0].scriptSig, s.prevout.scriptPubKey, &tx.vin[0].scriptWitness, HYBRID_FLAGS, storing, &err));
+    BOOST_CHECK(cache.Get(entry_mldsa, /*erase=*/false));
+    BOOST_CHECK(!cache.Get(entry_schnorr, /*erase=*/false));
+    // A cached ML-DSA result validates again through a non-storing checker.
+    const CachingTransactionSignatureChecker reading{&tx, 0, s.prevout.nValue, /*storeIn=*/false, cache, txdata};
+    BOOST_CHECK(VerifyScript(tx.vin[0].scriptSig, s.prevout.scriptPubKey, &tx.vin[0].scriptWitness, HYBRID_FLAGS, reading, &err));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

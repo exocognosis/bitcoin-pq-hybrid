@@ -97,6 +97,10 @@ static ScriptErrorDesc script_errors[]={
     {SCRIPT_ERR_SCRIPTNUM, "SCRIPTNUM"},
     {SCRIPT_ERR_HYBRID_LARGE_ELEMENT, "HYBRID_LARGE_ELEMENT"},
     {SCRIPT_ERR_HYBRID_ELEMENT_SIZE, "HYBRID_ELEMENT_SIZE"},
+    {SCRIPT_ERR_MLDSA_SIG_SIZE, "MLDSA_SIG_SIZE"},
+    {SCRIPT_ERR_MLDSA_SIG_HASHTYPE, "MLDSA_SIG_HASHTYPE"},
+    {SCRIPT_ERR_MLDSA_SIG, "MLDSA_SIG"},
+    {SCRIPT_ERR_MLDSA_PUBKEY_EMPTY, "MLDSA_PUBKEY_EMPTY"},
 };
 
 static std::string FormatScriptFlags(script_verify_flags flags)
@@ -1696,7 +1700,7 @@ BOOST_AUTO_TEST_CASE(bip341_keypath_test_vectors)
             sed.m_annex_init = true;
             sed.m_annex_present = false;
             uint256 sighash;
-            BOOST_CHECK(SignatureHashSchnorr(sighash, sed, tx, txinpos, hashtype, SigVersion::TAPROOT, txdata, MissingDataBehavior::FAIL));
+            BOOST_CHECK(SignatureHashSchnorr(sighash, sed, tx, txinpos, hashtype, SigVersion::TAPROOT, txdata, MissingDataBehavior::FAIL, /*key_version=*/0x00));
             BOOST_CHECK_EQUAL(HexStr(sighash), input["intermediary"]["sigHash"].get_str());
 
             // To verify the sigmsg, hash the expected sigmsg, and compare it with the (expected) sighash.

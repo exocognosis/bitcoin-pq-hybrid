@@ -127,6 +127,14 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Opcode reads or copies a stack element larger than 520 bytes in hybrid tapscript";
         case SCRIPT_ERR_HYBRID_ELEMENT_SIZE:
             return "Stack element exceeds the hybrid tapscript size limit";
+        case SCRIPT_ERR_MLDSA_SIG_SIZE:
+            return "Invalid ML-DSA signature size";
+        case SCRIPT_ERR_MLDSA_SIG_HASHTYPE:
+            return "Invalid ML-DSA signature hash type";
+        case SCRIPT_ERR_MLDSA_SIG:
+            return "Invalid ML-DSA signature";
+        case SCRIPT_ERR_MLDSA_PUBKEY_EMPTY:
+            return "Empty ML-DSA public key in hybrid tapscript";
         case SCRIPT_ERR_SCRIPTNUM:
             return "Script number overflowed or is non-minimally encoded";
         case SCRIPT_ERR_UNKNOWN_ERROR:

@@ -66,6 +66,10 @@ inline constexpr unsigned int ANNEX_TAG = 0x50;
 // Validation weight per passing signature (Tapscript only, see BIP 342).
 inline constexpr int64_t VALIDATION_WEIGHT_PER_SIGOP_PASSED{50};
 
+/** Validation weight per executed ML-DSA-44 / ML-DSA-87 check with a non-empty signature (hybrid tapscript) */
+inline constexpr int64_t VALIDATION_WEIGHT_PER_MLDSA44_SIGOP{1000};
+inline constexpr int64_t VALIDATION_WEIGHT_PER_MLDSA87_SIGOP{2000};
+
 // How much weight budget is added to the witness size (Tapscript only, see BIP 342).
 inline constexpr int64_t VALIDATION_WEIGHT_OFFSET{50};
 
@@ -214,6 +218,10 @@ enum opcodetype
 
     // Opcode added by BIP 342 (Tapscript)
     OP_CHECKSIGADD = 0xba,
+
+    // ML-DSA opcodes: executable only in hybrid tapscript (P2MR leaf version 0xc4); OP_SUCCESSx everywhere else
+    OP_CHECKSIG_MLDSA = 0xbf,
+    OP_CHECKSIGADD_MLDSA = 0xc0,
 
     OP_INVALIDOPCODE = 0xff,
 };

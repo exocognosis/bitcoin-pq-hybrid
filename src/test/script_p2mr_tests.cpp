@@ -212,7 +212,7 @@ BOOST_AUTO_TEST_CASE(valid_spending_vectors)
                 execdata.m_codeseparator_pos_init = true;
                 execdata.m_codeseparator_pos = 0xFFFFFFFF;
                 uint256 sighash;
-                BOOST_CHECK(SignatureHashSchnorr(sighash, execdata, tx, in, input["given"]["hashType"].getInt<int>(), SigVersion::TAPSCRIPT, txdata, MissingDataBehavior::FAIL));
+                BOOST_CHECK(SignatureHashSchnorr(sighash, execdata, tx, in, input["given"]["hashType"].getInt<int>(), SigVersion::TAPSCRIPT, txdata, MissingDataBehavior::FAIL, /*key_version=*/0x00));
                 BOOST_CHECK_EQUAL(HexStr(sighash), input["intermediary"]["sigHash"].get_str());
             }
 

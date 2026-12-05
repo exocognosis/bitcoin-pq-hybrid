@@ -150,6 +150,10 @@ std::string GetOpName(opcodetype opcode)
     // Opcode added by BIP 342 (Tapscript)
     case OP_CHECKSIGADD            : return "OP_CHECKSIGADD";
 
+    // ML-DSA (hybrid tapscript only)
+    case OP_CHECKSIG_MLDSA         : return "OP_CHECKSIG_MLDSA";
+    case OP_CHECKSIGADD_MLDSA      : return "OP_CHECKSIGADD_MLDSA";
+
     case OP_INVALIDOPCODE          : return "OP_INVALIDOPCODE";
 
     } // no default case, so the compiler can warn about missing cases
