@@ -285,6 +285,72 @@ BOOST_AUTO_TEST_CASE(large_altstack_roundtrip_ok)
     CHECK_ERR(RunHybrid(CScript() << OP_TOALTSTACK << OP_FROMALTSTACK << OP_SIZE << 521 << OP_EQUALVERIFY << OP_DROP << OP_1, {Large()}), SCRIPT_ERR_OK);
 }
 
+BOOST_AUTO_TEST_CASE(fence_table)
+{
+    // For each fenced opcode: (a) a large element among its operands fails with HYBRID_LARGE_ELEMENT; (b) a large
+    // element on the stack but outside the operand set does not trigger the fence, so normal rules decide.
+    struct Case {
+        const char* name;
+        CScript script;
+        std::vector<valtype> items; //!< bottom first
+        ScriptError want;
+    };
+    const valtype L{Large()};
+    const valtype S{SMALL};
+    const valtype ONE{0x01}, TWO{0x02}, THREE{0x03};
+    const valtype PK32(32, 0x01);
+    const ScriptError FENCE{SCRIPT_ERR_HYBRID_LARGE_ELEMENT};
+    const ScriptError OK{SCRIPT_ERR_OK};
+
+    const std::vector<Case> cases{
+        {"2OVER (a)", CScript() << OP_2OVER << OP_1, {L, S, S, S}, FENCE},
+        {"2OVER (a) second", CScript() << OP_2OVER << OP_1, {S, L, S, S}, FENCE},
+        {"2OVER (b)", CScript() << OP_2OVER << OP_2DROP << OP_2DROP << OP_2DROP << OP_1, {S, S, L, S}, OK},
+        {"3DUP (a)", CScript() << OP_3DUP << OP_1, {S, S, L}, FENCE},
+        {"3DUP (a) bottom", CScript() << OP_3DUP << OP_1, {L, S, S}, FENCE},
+        {"3DUP (b)", CScript() << OP_3DUP << OP_2DROP << OP_2DROP << OP_2DROP << OP_DROP << OP_1, {L, S, S, S}, OK},
+        {"2DUP (a)", CScript() << OP_2DUP << OP_1, {S, L}, FENCE},
+        {"2DUP (b)", CScript() << OP_2DUP << OP_2DROP << OP_2DROP << OP_DROP << OP_1, {L, S, S}, OK},
+        {"OVER (a)", CScript() << OP_OVER << OP_1, {L, S}, FENCE},
+        {"OVER (b) large on top", CScript() << OP_OVER << OP_2DROP << OP_2DROP << OP_1, {S, S, L}, OK},
+        {"OVER (b) large below", CScript() << OP_OVER << OP_2DROP << OP_2DROP << OP_1, {L, S, S}, OK},
+        {"TUCK (a)", CScript() << OP_TUCK << OP_1, {S, L}, FENCE},
+        {"TUCK (b)", CScript() << OP_TUCK << OP_2DROP << OP_2DROP << OP_1, {L, S, S}, OK},
+        {"IFDUP (a)", CScript() << OP_IFDUP << OP_1, {L}, FENCE},
+        {"IFDUP (b)", CScript() << OP_IFDUP << OP_2DROP << OP_DROP << OP_1, {L, S}, OK},
+        {"WITHIN (a)", CScript() << OP_WITHIN << OP_1, {L, ONE, THREE}, FENCE},
+        {"WITHIN (a) top", CScript() << OP_WITHIN << OP_1, {TWO, ONE, L}, FENCE},
+        {"WITHIN (b)", CScript() << OP_WITHIN << OP_2DROP << OP_1, {L, TWO, ONE, THREE}, OK},
+        {"CHECKSIGADD (a) pubkey", CScript() << OP_CHECKSIGADD << OP_1, {valtype{}, valtype{}, L}, FENCE},
+        {"CHECKSIGADD (a) sig", CScript() << OP_CHECKSIGADD << OP_1, {L, valtype{}, PK32}, FENCE},
+        {"CHECKSIGADD (b)", CScript() << OP_CHECKSIGADD << OP_2DROP << OP_1, {L, valtype{}, valtype{}, PK32}, OK},
+        {"EQUALVERIFY (a)", CScript() << OP_EQUALVERIFY << OP_1, {S, L}, FENCE},
+        {"EQUALVERIFY (b)", CScript() << OP_EQUALVERIFY << OP_DROP << OP_1, {L, S, S}, OK},
+        {"NUMEQUAL (a)", CScript() << OP_NUMEQUAL << OP_1, {ONE, L}, FENCE},
+        {"NUMEQUAL (b)", CScript() << OP_NUMEQUAL << OP_2DROP << OP_1, {L, ONE, ONE}, OK},
+        {"CLTV (a)", CScript() << OP_CHECKLOCKTIMEVERIFY << OP_DROP << OP_1, {L}, FENCE},
+        {"CLTV (b)", CScript() << OP_CHECKLOCKTIMEVERIFY << OP_2DROP << OP_1, {L, S}, OK},
+        {"CSV (a)", CScript() << OP_CHECKSEQUENCEVERIFY << OP_DROP << OP_1, {L}, FENCE},
+        {"CSV (b)", CScript() << OP_CHECKSEQUENCEVERIFY << OP_2DROP << OP_1, {L, S}, OK},
+        {"IF (a)", CScript() << OP_IF << OP_1 << OP_ELSE << OP_1 << OP_ENDIF, {L}, FENCE},
+        {"IF (b)", CScript() << OP_IF << OP_DROP << OP_1 << OP_ELSE << OP_DROP << OP_1 << OP_ENDIF, {L, ONE}, OK},
+        {"NOTIF (a)", CScript() << OP_NOTIF << OP_1 << OP_ELSE << OP_1 << OP_ENDIF, {L}, FENCE},
+        {"NOTIF (b)", CScript() << OP_NOTIF << OP_1 << OP_ELSE << OP_DROP << OP_1 << OP_ENDIF, {L, ONE}, OK},
+        {"VERIFY (a)", CScript() << OP_VERIFY << OP_1, {L}, FENCE},
+        {"VERIFY (b)", CScript() << OP_VERIFY << OP_DROP << OP_1, {L, S}, OK},
+        {"SHA256 (a)", CScript() << OP_SHA256 << OP_DROP << OP_1, {L}, FENCE},
+        {"SHA256 (b)", CScript() << OP_SHA256 << OP_2DROP << OP_1, {L, S}, OK},
+        // Large element below a small top: DUP only touches the top.
+        {"DUP small top, large below", CScript() << OP_DUP << OP_2DROP << OP_DROP << OP_1, {L, S}, OK},
+        // A large ROLL index is not a number (fails as a script number, as it does outside the fence).
+        {"ROLL large index", CScript() << OP_ROLL << OP_1, {S, L}, SCRIPT_ERR_SCRIPTNUM},
+    };
+    for (const auto& c : cases) {
+        const ScriptError got{RunHybrid(c.script, c.items)};
+        BOOST_CHECK_MESSAGE(got == c.want, c.name << " -> " << ScriptErrorString(got) << ", want " << ScriptErrorString(c.want));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(leaf_0xc0_unchanged)
 {
     // 521-byte push and 521-byte initial item in a 0xc0 leaf of a P2MR output: still PUSH_SIZE, with the hybrid flag set.
@@ -494,6 +560,34 @@ BOOST_AUTO_TEST_CASE(sighash_none_consensus_ok)
     for (const uint8_t hash_type : {uint8_t{SIGHASH_NONE}, uint8_t{SIGHASH_SINGLE}, uint8_t{SIGHASH_ALL | SIGHASH_ANYONECANPAY}}) {
         CHECK_ERR(t.Run(t.PqSig(hash_type), t.EcSig()), SCRIPT_ERR_OK);
     }
+}
+
+BOOST_AUTO_TEST_CASE(sighash_single_no_matching_output)
+{
+    // SIGHASH_SINGLE on input 0 of a transaction without outputs has no sighash: MLDSA_SIG_HASHTYPE.
+    T1 t{mldsa::ParamSet::MLDSA44};
+    t.spend.tx.vout.clear();
+    for (const uint8_t hash_type : {uint8_t{SIGHASH_SINGLE}, uint8_t{SIGHASH_SINGLE | SIGHASH_ANYONECANPAY}}) {
+        valtype sig(mldsa::MLDSA44_SIG_SIZE, 0x01);
+        sig.push_back(hash_type);
+        CHECK_ERR(t.Run(sig, t.EcSig()), SCRIPT_ERR_MLDSA_SIG_HASHTYPE);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(checksigadd_mldsa_n_errors)
+{
+    const valtype pk{0x42}; // unknown (upgradable) key type: no signature work, the n handling is what is tested
+    const CScript script{CScript() << OP_CHECKSIGADD_MLDSA};
+    // n longer than 4 bytes.
+    CHECK_ERR(RunHybrid(script, {valtype{}, valtype(5, 0x01), pk}), SCRIPT_ERR_SCRIPTNUM);
+    // n larger than 520 bytes (the fence allows the ML-DSA opcodes to consume it, the script number decoding rejects it).
+    CHECK_ERR(RunHybrid(script, {valtype{}, Large(), pk}), SCRIPT_ERR_SCRIPTNUM);
+    // Non-minimal n (1 encoded in two bytes): accepted without MINIMALDATA, rejected with it.
+    const valtype nonminimal{0x01, 0x00};
+    CHECK_ERR(RunHybrid(script, {valtype{}, nonminimal, pk}), SCRIPT_ERR_OK);
+    CHECK_ERR(RunHybrid(script, {valtype{}, nonminimal, pk}, HYBRID_FLAGS | SCRIPT_VERIFY_MINIMALDATA), SCRIPT_ERR_SCRIPTNUM);
+    // Minimal n is accepted with MINIMALDATA.
+    CHECK_ERR(RunHybrid(script, {valtype{}, valtype{0x01}, pk}, HYBRID_FLAGS | SCRIPT_VERIFY_MINIMALDATA), SCRIPT_ERR_OK);
 }
 
 BOOST_AUTO_TEST_CASE(empty_pubkey)
