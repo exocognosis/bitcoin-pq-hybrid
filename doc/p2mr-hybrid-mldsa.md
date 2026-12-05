@@ -27,3 +27,19 @@ Ruling (coordinator, commit 347866317) — final values:
 - `MLDSA_KEY_VERSION = 0x02` (was 0x01; avoids BIP-118)
 - `OP_CHECKSIG_MLDSA = 0xbf`, `OP_CHECKSIGADD_MLDSA = 0xc0` (were 0xbb/0xbc; avoids BIP-443/345)
 - P2MR stays witness v2 per BIP-360 verbatim (BIP-460 overlap is upstream).
+
+## ML-DSA verification library (Task 2)
+
+- Vendored `mldsa-native` v2.1.0 at `src/mldsa` (portable C, no asm/AVX2/NEON backends); ML-DSA-44 and ML-DSA-87
+  are built as two multi-level objects (`mldsa44_*`, `mldsa87_*`), configured by `src/crypto/mldsa_config.h`.
+- Wrapper: `src/crypto/mldsa.{h,cpp}`; context string `BTC/P2MR/MLDSA/v1`, message = 32-byte sighash.
+- KATs: `src/test/data/mldsa_kat.json`, 15 vectors per set from NIST ACVP-Server `ML-DSA-sigVer-FIPS204`
+  (external interface, pure, with context; 3 valid + 12 invalid each).
+
+### Benchmarks (`bench_bitcoin -filter='MLDSA.*|SchnorrVerify'`, Apple silicon, portable C)
+
+| ns/sigverify | sigverify/s | benchmark |
+| ---: | ---: | :--- |
+| 29,986.91 | 33,347.88 | `MLDSA44Verify` |
+| 79,387.77 | 12,596.40 | `MLDSA87Verify` |
+| 20,053.69 | 49,866.13 | `SchnorrVerify` |

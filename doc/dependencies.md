@@ -51,3 +51,9 @@ Bitcoin Core requires one of the following compilers.
 | --- | --- | --- |
 | [Fontconfig](../depends/packages/fontconfig.mk) (gui) | [link](https://www.freedesktop.org/wiki/Software/fontconfig/) | 2.6 |
 | [FreeType](../depends/packages/freetype.mk) (gui) | [link](https://freetype.org) | 2.3.0 |
+
+### Vendored (hybrid ML-DSA fork)
+
+| Dependency | Location | Version | License |
+| --- | --- | --- | --- |
+| [mldsa-native](https://github.com/pq-code-package/mldsa-native) (FIPS 204 ML-DSA-44/87 verify, portable C only) | `src/mldsa` (git subtree, squashed) | v2.1.0 (c9999d775) | Apache-2.0 OR ISC OR MIT (see `src/mldsa/LICENSE`) |

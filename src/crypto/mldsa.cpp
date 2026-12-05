@@ -1,0 +1,81 @@
+// Copyright (c) 2026-present The Bitcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or https://opensource.org/license/mit/.
+
+#include <crypto/mldsa.h>
+
+#include <cstring>
+
+extern "C" {
+// Declarations of the two multi-level builds (see crypto/CMakeLists.txt).
+// Prototypes match src/mldsa/mldsa/mldsa_native.h at the vendored tag.
+int mldsa44_verify(const uint8_t* sig, const uint8_t* m, size_t mlen, const uint8_t* ctx, size_t ctxlen, const uint8_t* pk);
+int mldsa87_verify(const uint8_t* sig, const uint8_t* m, size_t mlen, const uint8_t* ctx, size_t ctxlen, const uint8_t* pk);
+int mldsa44_keypair_internal(uint8_t* pk, uint8_t* sk, const uint8_t* seed);
+int mldsa87_keypair_internal(uint8_t* pk, uint8_t* sk, const uint8_t* seed);
+int mldsa44_signature_internal(uint8_t* sig, const uint8_t* m, size_t mlen, const uint8_t* pre, size_t prelen, const uint8_t* rnd, const uint8_t* sk, int externalmu);
+int mldsa87_signature_internal(uint8_t* sig, const uint8_t* m, size_t mlen, const uint8_t* pre, size_t prelen, const uint8_t* rnd, const uint8_t* sk, int externalmu);
+}
+
+namespace mldsa {
+namespace {
+constexpr size_t MLDSA44_SK_SIZE{2560};
+constexpr size_t MLDSA87_SK_SIZE{4896};
+constexpr size_t RND_SIZE{32};
+} // namespace
+
+std::optional<ParamSet> ParamSetFromPubKeySize(size_t size)
+{
+    switch (size) {
+    case MLDSA44_PUBKEY_SIZE: return ParamSet::MLDSA44;
+    case MLDSA87_PUBKEY_SIZE: return ParamSet::MLDSA87;
+    default: return std::nullopt;
+    }
+}
+
+size_t PubKeySize(ParamSet ps) { return ps == ParamSet::MLDSA44 ? MLDSA44_PUBKEY_SIZE : MLDSA87_PUBKEY_SIZE; }
+size_t SigSize(ParamSet ps) { return ps == ParamSet::MLDSA44 ? MLDSA44_SIG_SIZE : MLDSA87_SIG_SIZE; }
+
+bool VerifyWithContext(ParamSet ps, std::span<const unsigned char> pubkey, std::span<const unsigned char> sig,
+                       std::span<const unsigned char> msg, std::span<const unsigned char> ctx)
+{
+    if (pubkey.size() != PubKeySize(ps) || sig.size() != SigSize(ps) || ctx.size() > 255) return false;
+    const uint8_t* m{msg.data()};
+    const uint8_t* c{ctx.data()};
+    const int ret{ps == ParamSet::MLDSA44
+        ? mldsa44_verify(sig.data(), m, msg.size(), c, ctx.size(), pubkey.data())
+        : mldsa87_verify(sig.data(), m, msg.size(), c, ctx.size(), pubkey.data())};
+    return ret == 0;
+}
+
+bool Verify(ParamSet ps, std::span<const unsigned char> pubkey, std::span<const unsigned char> sig, const uint256& msg)
+{
+    return VerifyWithContext(ps, pubkey, sig, std::span{msg.begin(), msg.size()},
+                             {reinterpret_cast<const unsigned char*>(MLDSA_CONTEXT), sizeof(MLDSA_CONTEXT) - 1});
+}
+
+bool SignForTest(ParamSet ps, std::span<const unsigned char, 32> seed, const uint256& msg,
+                 std::vector<unsigned char>& sig_out, std::vector<unsigned char>& pk_out)
+{
+    const bool is44{ps == ParamSet::MLDSA44};
+    std::vector<unsigned char> sk(is44 ? MLDSA44_SK_SIZE : MLDSA87_SK_SIZE);
+    pk_out.assign(PubKeySize(ps), 0);
+    sig_out.assign(SigSize(ps), 0);
+    if ((is44 ? mldsa44_keypair_internal(pk_out.data(), sk.data(), seed.data())
+              : mldsa87_keypair_internal(pk_out.data(), sk.data(), seed.data())) != 0) return false;
+
+    // M' = 0x00 (pure) || len(ctx) || ctx || msg
+    const size_t ctxlen{sizeof(MLDSA_CONTEXT) - 1};
+    std::vector<unsigned char> pre(2 + ctxlen);
+    pre[0] = 0;
+    pre[1] = static_cast<unsigned char>(ctxlen);
+    std::memcpy(pre.data() + 2, MLDSA_CONTEXT, ctxlen);
+    const unsigned char rnd[RND_SIZE]{};
+    const int ret{is44
+        ? mldsa44_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd, sk.data(), 0)
+        : mldsa87_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd, sk.data(), 0)};
+    std::memset(sk.data(), 0, sk.size());
+    return ret == 0;
+}
+
+} // namespace mldsa

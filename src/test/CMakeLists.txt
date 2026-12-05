@@ -97,6 +97,7 @@ add_executable(test_bitcoin
   script_parse_tests.cpp
   script_segwit_tests.cpp
   script_p2mr_tests.cpp
+  mldsa_tests.cpp
   script_standard_tests.cpp
   script_tests.cpp
   scriptnum_tests.cpp
@@ -151,6 +152,7 @@ target_json_data_sources(test_bitcoin
   data/blockfilters.json
   data/key_io_invalid.json
   data/key_io_valid.json
+  data/mldsa_kat.json
   data/script_tests.json
   data/sighash.json
   data/siphash.json
