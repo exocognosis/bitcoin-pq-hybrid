@@ -111,6 +111,8 @@ bilingual_str PSBTErrorString(PSBTError err)
             return Untranslated("Input needs additional signatures or other data");
         case PSBTError::INVALID_TX:
             return Untranslated("The transaction cannot be valid");
+        case PSBTError::P2MR_SIGHASH:
+            return Untranslated("P2MR inputs require SIGHASH_DEFAULT");
     } // no default case, so the compiler can warn about missing cases
     assert(false);
 }

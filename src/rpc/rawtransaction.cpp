@@ -222,8 +222,8 @@ PartiallySignedTransaction ProcessPSBT(const std::string& psbt_string, const std
         // information, as is the case with `descriptorprocesspsbt`
         // Only error for mismatching sighash types as it is critical that the sighash to sign with matches the PSBT's
         const auto sign_result = SignPSBTInput(provider, psbtx, /*index=*/i, &txdata, {.sighash_type = sighash_type, .finalize = finalize}, /*out_sigdata=*/nullptr);
-        if (!sign_result.has_value() && sign_result.error() == common::PSBTError::SIGHASH_MISMATCH) {
-            throw JSONRPCPSBTError(common::PSBTError::SIGHASH_MISMATCH);
+        if (!sign_result.has_value() && (sign_result.error() == common::PSBTError::SIGHASH_MISMATCH || sign_result.error() == common::PSBTError::P2MR_SIGHASH)) {
+            throw JSONRPCPSBTError(sign_result.error());
         }
     }
 
@@ -934,6 +934,34 @@ const RPCResult& DecodePSBTInputs()
                         }},
                     }},
                 }},
+                {RPCResult::Type::ARR, "mldsa_script_sigs", /*optional=*/ true, "ML-DSA signatures for P2MR hybrid leaves (proprietary \"p2mr\" fields)",
+                {
+                    {RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::STR_HEX, "leaf_hash", "The leaf hash for this signature"},
+                        {RPCResult::Type::STR_HEX, "pubkey_hash", "SHA256 of the ML-DSA public key"},
+                        {RPCResult::Type::STR_HEX, "sig", "The signature itself"},
+                    }},
+                }},
+                {RPCResult::Type::ARR, "mldsa_bip32_derivs", /*optional=*/ true, "ML-DSA key origins for P2MR hybrid leaves (proprietary \"p2mr\" fields)",
+                {
+                    {RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::STR_HEX, "pubkey", "The ML-DSA public key this path corresponds to"},
+                        {RPCResult::Type::STR, "param_set", "The ML-DSA parameter set (mldsa44 or mldsa87)"},
+                        {RPCResult::Type::STR, "master_fingerprint", "The fingerprint of the master key"},
+                        {RPCResult::Type::STR, "path", "The path"},
+                    }},
+                }},
+                {RPCResult::Type::ARR, "p2mr_leaf_scripts", /*optional=*/ true, "P2MR (BIP 360) leaf scripts (proprietary \"p2mr\" fields)",
+                {
+                    {RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::STR_HEX, "control_block", "The hex-encoded control block"},
+                        {RPCResult::Type::STR_HEX, "script", "The leaf script"},
+                        {RPCResult::Type::NUM, "leaf_ver", "The version number for the leaf script"},
+                    }},
+                }},
                 {RPCResult::Type::STR_HEX, "taproot_internal_key", /*optional=*/ true, "The hex-encoded Taproot x-only internal key"},
                 {RPCResult::Type::STR_HEX, "taproot_merkle_root", /*optional=*/ true, "The hex-encoded Taproot merkle root"},
                 {RPCResult::Type::ARR, "musig2_participant_pubkeys", /*optional=*/true, "",
@@ -1040,6 +1068,15 @@ const RPCResult& DecodePSBTOutputs()
                         {
                             {RPCResult::Type::STR_HEX, "hash", "The hash of a leaf this pubkey appears in"},
                         }},
+                    }},
+                }},
+                {RPCResult::Type::ARR, "p2mr_leaf_scripts", /*optional=*/ true, "P2MR (BIP 360) leaf scripts (proprietary \"p2mr\" fields)",
+                {
+                    {RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::STR_HEX, "control_block", "The hex-encoded control block"},
+                        {RPCResult::Type::STR_HEX, "script", "The leaf script"},
+                        {RPCResult::Type::NUM, "leaf_ver", "The version number for the leaf script"},
                     }},
                 }},
                 {RPCResult::Type::ARR, "musig2_participant_pubkeys", /*optional=*/true, "",
@@ -1404,6 +1441,46 @@ static RPCMethod decodepsbt()
             in.pushKV("taproot_bip32_derivs", std::move(keypaths));
         }
 
+        // ML-DSA signatures (P2MR hybrid leaves)
+        if (!input.m_mldsa_sigs.empty()) {
+            UniValue sigs(UniValue::VARR);
+            for (const auto& [key, sig] : input.m_mldsa_sigs) {
+                UniValue obj(UniValue::VOBJ);
+                obj.pushKV("leaf_hash", HexStr(key.first));
+                obj.pushKV("pubkey_hash", HexStr(key.second));
+                obj.pushKV("sig", HexStr(sig));
+                sigs.push_back(std::move(obj));
+            }
+            in.pushKV("mldsa_script_sigs", std::move(sigs));
+        }
+
+        // ML-DSA key origins
+        if (!input.m_mldsa_derivations.empty()) {
+            UniValue keypaths(UniValue::VARR);
+            for (const auto& [pq_pk, deriv] : input.m_mldsa_derivations) {
+                UniValue obj(UniValue::VOBJ);
+                obj.pushKV("pubkey", HexStr(pq_pk));
+                obj.pushKV("param_set", deriv.first == PSBT_P2MR_PARAM_MLDSA87 ? "mldsa87" : "mldsa44");
+                obj.pushKV("master_fingerprint", strprintf("%08x", ReadBE32(deriv.second.fingerprint.data())));
+                obj.pushKV("path", WriteHDKeypath(deriv.second.path));
+                keypaths.push_back(std::move(obj));
+            }
+            in.pushKV("mldsa_bip32_derivs", std::move(keypaths));
+        }
+
+        // P2MR leaf scripts
+        if (!input.m_p2mr_leaf_scripts.empty()) {
+            UniValue leaf_scripts(UniValue::VARR);
+            for (const auto& [control_block, leaf] : input.m_p2mr_leaf_scripts) {
+                UniValue obj(UniValue::VOBJ);
+                obj.pushKV("control_block", HexStr(control_block));
+                obj.pushKV("script", HexStr(leaf.first));
+                obj.pushKV("leaf_ver", leaf.second);
+                leaf_scripts.push_back(std::move(obj));
+            }
+            in.pushKV("p2mr_leaf_scripts", std::move(leaf_scripts));
+        }
+
         // Taproot internal key
         if (!input.m_tap_internal_key.IsNull()) {
             in.pushKV("taproot_internal_key", HexStr(input.m_tap_internal_key));
@@ -1561,6 +1638,19 @@ static RPCMethod decodepsbt()
                 keypaths.push_back(std::move(path_obj));
             }
             out.pushKV("taproot_bip32_derivs", std::move(keypaths));
+        }
+
+        // P2MR leaf scripts
+        if (!output.m_p2mr_leaf_scripts.empty()) {
+            UniValue leaf_scripts(UniValue::VARR);
+            for (const auto& [control_block, leaf] : output.m_p2mr_leaf_scripts) {
+                UniValue obj(UniValue::VOBJ);
+                obj.pushKV("control_block", HexStr(control_block));
+                obj.pushKV("script", HexStr(leaf.first));
+                obj.pushKV("leaf_ver", leaf.second);
+                leaf_scripts.push_back(std::move(obj));
+            }
+            out.pushKV("p2mr_leaf_scripts", std::move(leaf_scripts));
         }
 
         // Write MuSig2 fields

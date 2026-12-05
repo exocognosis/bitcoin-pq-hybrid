@@ -5,9 +5,11 @@
 #include <psbt.h>
 
 #include <common/types.h>
+#include <crypto/mldsa.h>
 #include <node/types.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
+#include <script/interpreter.h>
 #include <script/signingprovider.h>
 #include <util/check.h>
 #include <util/result.h>
@@ -17,6 +19,164 @@
 #include <set>
 
 using common::PSBTError;
+
+std::optional<uint8_t> PSBTP2MRParamByte(size_t pq_pk_size)
+{
+    if (pq_pk_size == mldsa::MLDSA44_PUBKEY_SIZE) return PSBT_P2MR_PARAM_MLDSA44;
+    if (pq_pk_size == mldsa::MLDSA87_PUBKEY_SIZE) return PSBT_P2MR_PARAM_MLDSA87;
+    return std::nullopt;
+}
+
+namespace {
+/** Split a proprietary record into (subtype, keydata) if its identifier is "p2mr". */
+std::optional<std::pair<uint64_t, std::vector<unsigned char>>> P2MRKeyData(const PSBTProprietary& prop)
+{
+    if (prop.identifier != PSBT_P2MR_IDENTIFIER) return std::nullopt;
+    SpanReader skey{prop.key};
+    ReadCompactSize(skey); // type
+    std::vector<unsigned char> identifier;
+    skey >> identifier;
+    ReadCompactSize(skey); // subtype (== prop.subtype)
+    // The keydata is the rest of the key.
+    return std::make_pair(prop.subtype, std::vector<unsigned char>(prop.key.end() - skey.size(), prop.key.end()));
+}
+
+PSBTProprietary MakeP2MRRecord(uint8_t type, uint8_t subtype, std::span<const unsigned char> keydata, std::vector<unsigned char> value)
+{
+    PSBTProprietary p;
+    p.identifier = PSBT_P2MR_IDENTIFIER;
+    p.subtype = subtype;
+    VectorWriter{p.key, 0, CompactSizeWriter(type), p.identifier, CompactSizeWriter(subtype)};
+    p.key.insert(p.key.end(), keydata.begin(), keydata.end());
+    p.value = std::move(value);
+    return p;
+}
+
+/** Structural checks of a P2MR leaf-script record (control block shape per BIP 360, version byte agreement). */
+std::pair<std::vector<unsigned char>, int> ParseP2MRLeafScript(const std::vector<unsigned char>& control, const std::vector<unsigned char>& value)
+{
+    if (control.size() < P2MR_CONTROL_BASE_SIZE || control.size() > P2MR_CONTROL_MAX_SIZE ||
+        (control.size() - P2MR_CONTROL_BASE_SIZE) % P2MR_CONTROL_NODE_SIZE != 0) {
+        throw std::ios_base::failure("P2MR leaf script control block is not a valid size");
+    }
+    if ((control[0] & 1) != 1) {
+        throw std::ios_base::failure("P2MR leaf script control block has an invalid control byte");
+    }
+    if (value.empty()) {
+        throw std::ios_base::failure("P2MR leaf script value is empty");
+    }
+    const int leaf_ver{value.back()};
+    if (leaf_ver != (control[0] & TAPROOT_LEAF_MASK)) {
+        throw std::ios_base::failure("P2MR leaf script version does not match the control block");
+    }
+    return {std::vector<unsigned char>(value.begin(), value.end() - 1), leaf_ver};
+}
+
+void AddLeafScriptRecords(std::set<PSBTProprietary>& out, uint8_t type, uint8_t subtype, const PSBTP2MRLeafScripts& leaf_scripts)
+{
+    for (const auto& [control, leaf] : leaf_scripts) {
+        std::vector<unsigned char> value{leaf.first};
+        value.push_back(static_cast<unsigned char>(leaf.second));
+        out.insert(MakeP2MRRecord(type, subtype, control, std::move(value)));
+    }
+}
+} // namespace
+
+bool ParseP2MRInputRecord(const PSBTProprietary& prop, PSBTMLDSASigs& sigs, PSBTMLDSADerivations& derivs, PSBTP2MRLeafScripts& leaf_scripts)
+{
+    const auto kd{P2MRKeyData(prop)};
+    if (!kd) return false;
+    const auto& [subtype, keydata] = *kd;
+    switch (subtype) {
+    case PSBT_P2MR_IN_MLDSA_SIG: {
+        if (keydata.size() != 2 * uint256::size()) {
+            throw std::ios_base::failure("P2MR ML-DSA signature key is not 64 bytes");
+        }
+        if (prop.value.size() != mldsa::MLDSA44_SIG_SIZE && prop.value.size() != mldsa::MLDSA87_SIG_SIZE) {
+            throw std::ios_base::failure("P2MR ML-DSA signature is not 2420 or 4627 bytes");
+        }
+        const uint256 leaf_hash{std::span{keydata}.first(uint256::size())};
+        const uint256 pk_hash{std::span{keydata}.subspan(uint256::size())};
+        sigs.emplace(std::make_pair(leaf_hash, pk_hash), prop.value);
+        return true;
+    }
+    case PSBT_P2MR_IN_MLDSA_DERIVATION: {
+        const auto param{PSBTP2MRParamByte(keydata.size())};
+        if (!param) {
+            throw std::ios_base::failure("P2MR ML-DSA derivation public key is not 1312 or 2592 bytes");
+        }
+        if (prop.value.empty() || prop.value[0] != *param) {
+            throw std::ios_base::failure("P2MR ML-DSA derivation parameter byte does not match the public key size");
+        }
+        SpanReader sval{std::span{prop.value}.subspan(1)};
+        KeyOriginInfo origin{DeserializeKeyOrigin(sval, prop.value.size() - 1)};
+        derivs.emplace(keydata, std::make_pair(*param, std::move(origin)));
+        return true;
+    }
+    case PSBT_P2MR_IN_LEAF_SCRIPT:
+        leaf_scripts.emplace(keydata, ParseP2MRLeafScript(keydata, prop.value));
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool ParseP2MROutputRecord(const PSBTProprietary& prop, PSBTP2MRLeafScripts& leaf_scripts)
+{
+    const auto kd{P2MRKeyData(prop)};
+    if (!kd || kd->first != PSBT_P2MR_OUT_LEAF_SCRIPT) return false;
+    leaf_scripts.emplace(kd->second, ParseP2MRLeafScript(kd->second, prop.value));
+    return true;
+}
+
+std::set<PSBTProprietary> P2MRInputRecords(const std::set<PSBTProprietary>& opaque, const PSBTMLDSASigs& sigs, const PSBTMLDSADerivations& derivs, const PSBTP2MRLeafScripts& leaf_scripts)
+{
+    std::set<PSBTProprietary> out{opaque};
+    for (const auto& [key, sig] : sigs) {
+        std::vector<unsigned char> keydata(key.first.begin(), key.first.end());
+        keydata.insert(keydata.end(), key.second.begin(), key.second.end());
+        out.insert(MakeP2MRRecord(PSBT_IN_PROPRIETARY, PSBT_P2MR_IN_MLDSA_SIG, keydata, sig));
+    }
+    for (const auto& [pq_pk, deriv] : derivs) {
+        std::vector<unsigned char> value{deriv.first};
+        VectorWriter w{value, value.size()};
+        SerializeKeyOrigin(w, deriv.second);
+        out.insert(MakeP2MRRecord(PSBT_IN_PROPRIETARY, PSBT_P2MR_IN_MLDSA_DERIVATION, pq_pk, std::move(value)));
+    }
+    AddLeafScriptRecords(out, PSBT_IN_PROPRIETARY, PSBT_P2MR_IN_LEAF_SCRIPT, leaf_scripts);
+    return out;
+}
+
+std::set<PSBTProprietary> P2MROutputRecords(const std::set<PSBTProprietary>& opaque, const PSBTP2MRLeafScripts& leaf_scripts)
+{
+    std::set<PSBTProprietary> out{opaque};
+    AddLeafScriptRecords(out, PSBT_OUT_PROPRIETARY, PSBT_P2MR_OUT_LEAF_SCRIPT, leaf_scripts);
+    return out;
+}
+
+void CheckP2MRLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const CScript& script_pubkey)
+{
+    if (!script_pubkey.IsPayToMerkleRoot()) return;
+    const std::span program{script_pubkey.begin() + 2, script_pubkey.end()};
+    for (const auto& [control, leaf] : leaf_scripts) {
+        if (!VerifyP2MRCommitment(control, program, ComputeTapleafHash(leaf.second, leaf.first))) {
+            throw std::ios_base::failure("P2MR leaf script does not commit to the witness program");
+        }
+    }
+}
+
+P2MRSpendData P2MRSpendDataFromLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const uint256& program)
+{
+    P2MRSpendData spenddata;
+    spenddata.merkle_root = program;
+    for (const auto& [control, leaf] : leaf_scripts) {
+        if (control.size() < P2MR_CONTROL_BASE_SIZE || control.size() > P2MR_CONTROL_MAX_SIZE ||
+            (control.size() - P2MR_CONTROL_BASE_SIZE) % P2MR_CONTROL_NODE_SIZE != 0) continue;
+        if (ComputeP2MRMerkleRoot(control, ComputeTapleafHash(leaf.second, leaf.first)) != program) continue;
+        spenddata.scripts[leaf].insert(control);
+    }
+    return spenddata;
+}
 
 PartiallySignedTransaction::PartiallySignedTransaction(const CMutableTransaction& tx, uint32_t version) : m_version(version)
 {
@@ -349,6 +509,21 @@ void PSBTInput::FillSignatureData(SignatureData& sigdata) const
     for (const auto& [agg_key_lh, psigs] : m_musig2_partial_sigs) {
         sigdata.musig2_partial_sigs[agg_key_lh].insert(psigs.begin(), psigs.end());
     }
+    // P2MR: ML-DSA signatures and origins, and the leaf scripts that commit to the (known) P2MR program only, so
+    // that p2mr_spenddata is always keyed by its own merkle root.
+    sigdata.mldsa_script_sigs.insert(m_mldsa_sigs.begin(), m_mldsa_sigs.end());
+    for (const auto& [pq_pk, deriv] : m_mldsa_derivations) {
+        sigdata.mldsa_misc_pubkeys.emplace(pq_pk, deriv.second);
+    }
+    CTxOut utxo;
+    if (!m_p2mr_leaf_scripts.empty() && GetUTXO(utxo) && utxo.scriptPubKey.IsPayToMerkleRoot()) {
+        const uint256 program{std::span{utxo.scriptPubKey}.subspan(2)};
+        P2MRSpendData spenddata{P2MRSpendDataFromLeafScripts(m_p2mr_leaf_scripts, program)};
+        if (sigdata.p2mr_spenddata.merkle_root.IsNull()) sigdata.p2mr_spenddata.merkle_root = program;
+        if (!spenddata.scripts.empty() && sigdata.p2mr_spenddata.merkle_root == program) {
+            sigdata.p2mr_spenddata.Merge(std::move(spenddata));
+        }
+    }
 }
 
 void PSBTInput::FromSignatureData(const SignatureData& sigdata)
@@ -358,6 +533,9 @@ void PSBTInput::FromSignatureData(const SignatureData& sigdata)
         hd_keypaths.clear();
         redeem_script.clear();
         witness_script.clear();
+        m_mldsa_sigs.clear();
+        m_mldsa_derivations.clear();
+        m_p2mr_leaf_scripts.clear();
 
         if (!sigdata.scriptSig.empty()) {
             final_script_sig = sigdata.scriptSig;
@@ -415,6 +593,15 @@ void PSBTInput::FromSignatureData(const SignatureData& sigdata)
     for (const auto& [hash, preimage] : sigdata.hash256_preimages) {
         hash256_preimages.emplace(std::vector<unsigned char>(hash.begin(), hash.end()), preimage);
     }
+    m_mldsa_sigs.insert(sigdata.mldsa_script_sigs.begin(), sigdata.mldsa_script_sigs.end());
+    for (const auto& [pq_pk, origin] : sigdata.mldsa_misc_pubkeys) {
+        if (const auto param{PSBTP2MRParamByte(pq_pk.size())}) m_mldsa_derivations.emplace(pq_pk, std::make_pair(*param, origin));
+    }
+    if (!sigdata.p2mr_spenddata.merkle_root.IsNull()) {
+        for (const auto& [leaf, control_blocks] : sigdata.p2mr_spenddata.scripts) {
+            for (const auto& control : control_blocks) m_p2mr_leaf_scripts.emplace(control, leaf);
+        }
+    }
 }
 
 void PSBTInput::Merge(const PSBTInput& input)
@@ -445,6 +632,9 @@ void PSBTInput::Merge(const PSBTInput& input)
         }
     }
     m_tap_bip32_paths.insert(input.m_tap_bip32_paths.begin(), input.m_tap_bip32_paths.end());
+    m_mldsa_sigs.insert(input.m_mldsa_sigs.begin(), input.m_mldsa_sigs.end());
+    m_mldsa_derivations.insert(input.m_mldsa_derivations.begin(), input.m_mldsa_derivations.end());
+    m_p2mr_leaf_scripts.insert(input.m_p2mr_leaf_scripts.begin(), input.m_p2mr_leaf_scripts.end());
 
     if (redeem_script.empty() && !input.redeem_script.empty()) redeem_script = input.redeem_script;
     if (witness_script.empty() && !input.witness_script.empty()) witness_script = input.witness_script;
@@ -473,6 +663,7 @@ bool PSBTInput::HasSignatures() const
            || !partial_sigs.empty()
            || !m_tap_key_sig.empty()
            || !m_tap_script_sigs.empty()
+           || !m_mldsa_sigs.empty()
            || !m_musig2_partial_sigs.empty();
 }
 
@@ -505,6 +696,10 @@ void PSBTOutput::FillSignatureData(SignatureData& sigdata) const
         sigdata.tap_pubkeys.emplace(Hash160(pubkey), pubkey);
     }
     sigdata.musig2_pubkeys.insert(m_musig2_participants.begin(), m_musig2_participants.end());
+    if (!m_p2mr_leaf_scripts.empty() && script.IsPayToMerkleRoot()) {
+        const uint256 program{std::span{script}.subspan(2)};
+        sigdata.p2mr_spenddata = P2MRSpendDataFromLeafScripts(m_p2mr_leaf_scripts, program);
+    }
 }
 
 void PSBTOutput::FromSignatureData(const SignatureData& sigdata)
@@ -528,6 +723,11 @@ void PSBTOutput::FromSignatureData(const SignatureData& sigdata)
         m_tap_bip32_paths.emplace(pubkey, leaf_origin);
     }
     m_musig2_participants.insert(sigdata.musig2_pubkeys.begin(), sigdata.musig2_pubkeys.end());
+    if (!sigdata.p2mr_spenddata.merkle_root.IsNull()) {
+        for (const auto& [leaf, control_blocks] : sigdata.p2mr_spenddata.scripts) {
+            for (const auto& control : control_blocks) m_p2mr_leaf_scripts.emplace(control, leaf);
+        }
+    }
 }
 
 void PSBTOutput::Merge(const PSBTOutput& output)
@@ -536,6 +736,7 @@ void PSBTOutput::Merge(const PSBTOutput& output)
     m_proprietary.insert(output.m_proprietary.begin(), output.m_proprietary.end());
     unknown.insert(output.unknown.begin(), output.unknown.end());
     m_tap_bip32_paths.insert(output.m_tap_bip32_paths.begin(), output.m_tap_bip32_paths.end());
+    m_p2mr_leaf_scripts.insert(output.m_p2mr_leaf_scripts.begin(), output.m_p2mr_leaf_scripts.end());
 
     if (redeem_script.empty() && !output.redeem_script.empty()) redeem_script = output.redeem_script;
     if (witness_script.empty() && !output.witness_script.empty()) witness_script = output.witness_script;
@@ -577,9 +778,9 @@ bool PSBTInputSignedAndVerified(const PartiallySignedTransaction& psbt, unsigned
     }
     const CMutableTransaction& tx = *unsigned_tx;
     if (txdata) {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, SelfVerifyScriptFlags(utxo.scriptPubKey), MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
     } else {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, SelfVerifyScriptFlags(utxo.scriptPubKey), MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
     }
 }
 
@@ -612,7 +813,8 @@ void UpdatePSBTOutput(const SigningProvider& provider, PartiallySignedTransactio
     // so provider does not need to provide any private keys (it can be a HidingSigningProvider).
     CMutableTransaction tx{};
     tx.vin.emplace_back();
-    MutableTransactionSignatureCreator creator(tx, /*input_idx=*/0, out.nValue, {.sighash_type = SIGHASH_ALL});
+    // P2MR leaves are only signed with SIGHASH_DEFAULT (no signature is made here: there is no txdata).
+    MutableTransactionSignatureCreator creator(tx, /*input_idx=*/0, out.nValue, {.sighash_type = out.scriptPubKey.IsPayToMerkleRoot() ? SIGHASH_DEFAULT : SIGHASH_ALL});
     ProduceSignature(provider, creator, out.scriptPubKey, sigdata);
 
     // Put redeem_script, witness_script, key paths, into PSBTOutput.
@@ -687,7 +889,12 @@ util::Expected<void, PSBTError> SignPSBTInput(const SigningProvider& provider, P
     // If only the parameter is provided, use it and add it to the PSBT if it is other than SIGHASH_DEFAULT
     // for all input types, and not SIGHASH_ALL for non-taproot input types.
     // If neither are provided, use SIGHASH_DEFAULT if it is taproot, and SIGHASH_ALL for everything else.
-    int sighash{options.sighash_type.value_or(utxo.scriptPubKey.IsPayToTaproot() ? SIGHASH_DEFAULT : SIGHASH_ALL)};
+    const bool is_p2mr{utxo.scriptPubKey.IsPayToMerkleRoot()};
+    int sighash{options.sighash_type.value_or(utxo.scriptPubKey.IsPayToTaproot() || is_p2mr ? SIGHASH_DEFAULT : SIGHASH_ALL)};
+    // P2MR hybrid leaves are only signed with SIGHASH_DEFAULT.
+    if (is_p2mr && (sighash != SIGHASH_DEFAULT || (input.sighash_type && *input.sighash_type != SIGHASH_DEFAULT))) {
+        return util::Unexpected{PSBTError::P2MR_SIGHASH};
+    }
 
     // For user safety, the desired sighash must be provided if the PSBT wants something other than the default set in the previous line.
     if (input.sighash_type && input.sighash_type != sighash) {
@@ -696,7 +903,7 @@ util::Expected<void, PSBTError> SignPSBTInput(const SigningProvider& provider, P
     // Set the PSBT sighash field when sighash is not DEFAULT or ALL
     // DEFAULT is allowed for non-taproot inputs since DEFAULT may be passed for them (e.g. the psbt being signed also has taproot inputs)
     // Note that signing already aliases DEFAULT to ALL for non-taproot inputs.
-    if (utxo.scriptPubKey.IsPayToTaproot() ? sighash != SIGHASH_DEFAULT :
+    if (utxo.scriptPubKey.IsPayToTaproot() || is_p2mr ? sighash != SIGHASH_DEFAULT :
                                             (sighash != SIGHASH_DEFAULT && sighash != SIGHASH_ALL)) {
         input.sighash_type = sighash;
     }

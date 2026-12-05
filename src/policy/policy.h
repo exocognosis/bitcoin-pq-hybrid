@@ -139,6 +139,12 @@ inline constexpr script_verify_flags STANDARD_SCRIPT_VERIFY_FLAGS{MANDATORY_SCRI
 /** Script verification flags the wallet uses to check its own signatures: standard policy plus P2MR and hybrid
  *  ML-DSA leaves, so that P2MR spends are verified as such rather than as an unknown witness version. */
 inline constexpr script_verify_flags WALLET_SCRIPT_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_MLDSA_HYBRID | SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH};
+/** Flags for checking our own (PSBT, fee bumping) spend of script_pubkey: WALLET_SCRIPT_VERIFY_FLAGS for P2MR outputs,
+ *  STANDARD_SCRIPT_VERIFY_FLAGS for everything else (unchanged behaviour). */
+inline script_verify_flags SelfVerifyScriptFlags(const CScript& script_pubkey)
+{
+    return script_pubkey.IsPayToMerkleRoot() ? WALLET_SCRIPT_VERIFY_FLAGS : STANDARD_SCRIPT_VERIFY_FLAGS;
+}
 
 /** For convenience, standard but not mandatory verify flags. */
 inline constexpr script_verify_flags STANDARD_NOT_MANDATORY_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS & ~MANDATORY_SCRIPT_VERIFY_FLAGS};

@@ -105,6 +105,7 @@ struct SignatureData {
     std::map<std::pair<XOnlyPubKey, uint256>, std::vector<unsigned char>> taproot_script_sigs; ///< (Partial) schnorr signatures, indexed by XOnlyPubKey and leaf_hash.
     P2MRSpendData p2mr_spenddata; ///< P2MR (BIP 360) spending data. merkle_root is null until known.
     std::map<std::pair<uint256, uint256>, std::vector<unsigned char>> mldsa_script_sigs; ///< (Partial) ML-DSA signatures for hybrid P2MR leaves, indexed by (leaf_hash, SHA256(pq_pk)). Hybrid-leaf Schnorr signatures live in taproot_script_sigs.
+    std::map<std::vector<unsigned char>, KeyOriginInfo> mldsa_misc_pubkeys; ///< ML-DSA public keys of hybrid P2MR leaves involved in this input, with their key origins.
     std::map<XOnlyPubKey, std::pair<std::set<uint256>, KeyOriginInfo>> taproot_misc_pubkeys; ///< Miscellaneous Taproot pubkeys involved in this input along with their leaf script hashes and key origin data. Also includes the Taproot internal and output keys (may have no leaf script hashes).
     std::map<CKeyID, XOnlyPubKey> tap_pubkeys; ///< Misc Taproot pubkeys involved in this input, by hash. (Equivalent of misc_pubkeys but for Taproot.)
     std::vector<CKeyID> missing_pubkeys; ///< KeyIDs of pubkeys which could not be found
@@ -130,8 +131,9 @@ struct SignatureData {
 /** Produce a script signature using a generic signature creator. */
 bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreator& creator, const CScript& scriptPubKey, SignatureData& sigdata);
 
-/** Extract signature data from a transaction input, and insert it. */
-SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn, const CTxOut& txout);
+/** Extract signature data from a transaction input, and insert it. With txdata (all spent outputs known), the
+ *  spend data and valid signatures of a partial P2MR hybrid-leaf witness are extracted too. */
+SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn, const CTxOut& txout, const PrecomputedTransactionData* txdata = nullptr);
 void UpdateInput(CTxIn& input, const SignatureData& data);
 
 /** Check whether a scriptPubKey is known to be segwit. */

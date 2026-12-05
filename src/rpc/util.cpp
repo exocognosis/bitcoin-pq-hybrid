@@ -388,6 +388,8 @@ RPCErrorCode RPCErrorFromPSBTError(PSBTError err)
             return RPC_INVALID_PARAMETER;
         case PSBTError::SIGHASH_MISMATCH:
             return RPC_DESERIALIZATION_ERROR;
+        case PSBTError::P2MR_SIGHASH:
+            return RPC_INVALID_PARAMETER;
         default: break;
     }
     return RPC_TRANSACTION_ERROR;

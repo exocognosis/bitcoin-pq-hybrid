@@ -691,6 +691,8 @@ static bool CreateHybridSchnorrSig(const BaseSignatureCreator& creator, Signatur
 /** ML-DSA signature for a hybrid leaf key; cached in mldsa_script_sigs (signing is hedged, so never redo it). */
 static bool CreateHybridMLDSASig(const BaseSignatureCreator& creator, SignatureData& sigdata, const SigningProvider& provider, std::vector<unsigned char>& sig_out, const std::vector<unsigned char>& pq_pk, const uint256& leaf_hash)
 {
+    KeyOriginInfo info;
+    if (provider.GetMLDSAKeyOrigin(pq_pk, info)) sigdata.mldsa_misc_pubkeys.emplace(pq_pk, std::move(info));
     const auto lookup_key = std::make_pair(leaf_hash, MLDSAPubKeyHash(pq_pk));
     if (auto it = sigdata.mldsa_script_sigs.find(lookup_key); it != sigdata.mldsa_script_sigs.end()) {
         sig_out = it->second;
@@ -1050,8 +1052,46 @@ struct Stacks
 };
 }
 
+/** Extract the spend data and the valid signatures from a (partial) P2MR hybrid-leaf witness:
+ *  [reversed(pq_sigs)..., reversed(ec_sigs)..., script, control]. Signatures need all spent outputs (txdata). */
+static void ExtractP2MRHybridData(SignatureData& data, const std::vector<valtype>& witness, const uint256& program, const BaseSignatureChecker& checker)
+{
+    if (witness.size() < 2) return;
+    const valtype& control{witness.back()};
+    const valtype& script{witness[witness.size() - 2]};
+    if (control.size() < P2MR_CONTROL_BASE_SIZE || control.size() > P2MR_CONTROL_MAX_SIZE ||
+        (control.size() - P2MR_CONTROL_BASE_SIZE) % P2MR_CONTROL_NODE_SIZE != 0) return;
+    if ((control[0] & 1) != 1 || (control[0] & TAPROOT_LEAF_MASK) != LEAF_VERSION_HYBRID) return;
+    const uint256 leaf_hash{ComputeTapleafHash(LEAF_VERSION_HYBRID, script)};
+    if (!VerifyP2MRCommitment(control, program, leaf_hash)) return;
+    const std::optional<HybridTemplate> tmpl{MatchHybridLeaf(CScript(script.begin(), script.end()))};
+    if (!tmpl) return;
+    data.p2mr_spenddata.merkle_root = program;
+    data.p2mr_spenddata.scripts[{script, LEAF_VERSION_HYBRID}].insert(control);
+
+    const size_t n{tmpl->ec_keys.size()};
+    if (witness.size() != 2 * n + 2) return;
+    ScriptExecutionData execdata;
+    execdata.m_annex_init = true;
+    execdata.m_annex_present = false;
+    execdata.m_codeseparator_pos_init = true;
+    execdata.m_codeseparator_pos = 0xFFFFFFFF;
+    execdata.m_tapleaf_hash_init = true;
+    execdata.m_tapleaf_hash = leaf_hash;
+    for (size_t i = 0; i < n; ++i) {
+        const valtype& pq_sig{witness[n - 1 - i]};
+        const valtype& ec_sig{witness[2 * n - 1 - i]};
+        if (!pq_sig.empty() && checker.CheckMLDSASignature(pq_sig, tmpl->pq_keys[i], SigVersion::HYBRID_TAPSCRIPT, execdata)) {
+            data.mldsa_script_sigs.emplace(std::make_pair(leaf_hash, MLDSAPubKeyHash(tmpl->pq_keys[i])), pq_sig);
+        }
+        if (!ec_sig.empty() && checker.CheckSchnorrSignature(ec_sig, tmpl->ec_keys[i], SigVersion::HYBRID_TAPSCRIPT, execdata)) {
+            data.taproot_script_sigs.emplace(std::make_pair(tmpl->ec_keys[i], leaf_hash), ec_sig);
+        }
+    }
+}
+
 // Extracts signatures and scripts from incomplete scriptSigs. Please do not extend this, use PSBT instead
-SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn, const CTxOut& txout)
+SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nIn, const CTxOut& txout, const PrecomputedTransactionData* txdata)
 {
     SignatureData data;
     assert(tx.vin.size() > nIn);
@@ -1060,7 +1100,13 @@ SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nI
     Stacks stack(data);
 
     // Get signatures
-    MutableTransactionSignatureChecker tx_checker(&tx, nIn, txout.nValue, MissingDataBehavior::FAIL);
+    std::optional<MutableTransactionSignatureChecker> tx_checker_storage;
+    if (txdata) {
+        tx_checker_storage.emplace(&tx, nIn, txout.nValue, *txdata, MissingDataBehavior::FAIL);
+    } else {
+        tx_checker_storage.emplace(&tx, nIn, txout.nValue, MissingDataBehavior::FAIL);
+    }
+    MutableTransactionSignatureChecker& tx_checker{*tx_checker_storage};
     SignatureExtractorChecker extractor_checker(data, tx_checker);
     if (VerifyScript(data.scriptSig, txout.scriptPubKey, &data.scriptWitness, WALLET_SCRIPT_VERIFY_FLAGS, extractor_checker)) {
         data.complete = true;
@@ -1072,6 +1118,11 @@ SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nI
     TxoutType script_type = Solver(txout.scriptPubKey, solutions);
     SigVersion sigversion = SigVersion::BASE;
     CScript next_script = txout.scriptPubKey;
+
+    if (script_type == TxoutType::WITNESS_V2_P2MR) {
+        ExtractP2MRHybridData(data, stack.witness, uint256{solutions[0]}, tx_checker);
+        return data;
+    }
 
     if (script_type == TxoutType::SCRIPTHASH && !stack.script.empty() && !stack.script.back().empty()) {
         // Get the redeemScript
@@ -1144,6 +1195,7 @@ void SignatureData::MergeSignatureData(SignatureData sigdata)
         p2mr_spenddata.Merge(std::move(sigdata.p2mr_spenddata));
     }
     mldsa_script_sigs.insert(std::make_move_iterator(sigdata.mldsa_script_sigs.begin()), std::make_move_iterator(sigdata.mldsa_script_sigs.end()));
+    mldsa_misc_pubkeys.insert(std::make_move_iterator(sigdata.mldsa_misc_pubkeys.begin()), std::make_move_iterator(sigdata.mldsa_misc_pubkeys.end()));
     std::set<uint256> hybrid_leaves;
     for (const auto& [key, _] : p2mr_spenddata.scripts) {
         if (key.second == LEAF_VERSION_HYBRID) hybrid_leaves.insert(ComputeTapleafHash(LEAF_VERSION_HYBRID, key.first));
@@ -1282,7 +1334,7 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
         const CScript& prevPubKey = coin->second.out.scriptPubKey;
         const CAmount& amount = coin->second.out.nValue;
 
-        SignatureData sigdata = DataFromTransaction(mtx, i, coin->second.out);
+        SignatureData sigdata = DataFromTransaction(mtx, i, coin->second.out, &txdata);
         // Only sign SIGHASH_SINGLE if there's a corresponding output:
         if (!fHashSingle || (i < mtx.vout.size())) {
             ProduceSignature(*keystore, MutableTransactionSignatureCreator(mtx, i, amount, &txdata, options), prevPubKey, sigdata);

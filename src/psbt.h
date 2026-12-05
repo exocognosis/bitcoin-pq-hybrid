@@ -93,6 +93,21 @@ inline constexpr uint8_t PSBT_SEPARATOR = 0x00;
 // to prevent reading a stream indefinitely and running out of memory.
 inline constexpr std::streamsize MAX_FILE_SIZE_PSBT{100'000'000}; // 100 MB
 
+// Proprietary "p2mr" fields (type PSBT_IN_PROPRIETARY / PSBT_OUT_PROPRIETARY, identifier "p2mr").
+// Schnorr signatures in P2MR hybrid leaves reuse PSBT_IN_TAP_SCRIPT_SIG.
+inline const std::vector<unsigned char> PSBT_P2MR_IDENTIFIER{'p', '2', 'm', 'r'};
+//! keydata leaf_hash(32) || SHA256(pq_pk)(32); value ML-DSA signature (2420 or 4627 bytes)
+inline constexpr uint8_t PSBT_P2MR_IN_MLDSA_SIG = 0x00;
+//! keydata pq_pk (1312 or 2592 bytes); value param_byte || fingerprint(4) || path (uint32 LE each)
+inline constexpr uint8_t PSBT_P2MR_IN_MLDSA_DERIVATION = 0x01;
+//! keydata control block (1 + 32*m bytes); value script || leaf_version
+inline constexpr uint8_t PSBT_P2MR_IN_LEAF_SCRIPT = 0x02;
+//! Same layout as PSBT_P2MR_IN_LEAF_SCRIPT
+inline constexpr uint8_t PSBT_P2MR_OUT_LEAF_SCRIPT = 0x03;
+//! ML-DSA parameter set bytes in PSBT_P2MR_IN_MLDSA_DERIVATION values
+inline constexpr uint8_t PSBT_P2MR_PARAM_MLDSA44 = 0x2c;
+inline constexpr uint8_t PSBT_P2MR_PARAM_MLDSA87 = 0x57;
+
 // PSBT version number
 inline constexpr uint32_t PSBT_HIGHEST_VERSION = 2;
 
@@ -111,6 +126,30 @@ struct PSBTProprietary
         return key == b.key;
     }
 };
+
+//! (leaf_hash, SHA256(pq_pk)) -> ML-DSA signature
+using PSBTMLDSASigs = std::map<std::pair<uint256, uint256>, std::vector<unsigned char>>;
+//! pq_pk -> (param byte, key origin)
+using PSBTMLDSADerivations = std::map<std::vector<unsigned char>, std::pair<uint8_t, KeyOriginInfo>>;
+//! control block -> (script, leaf version)
+using PSBTP2MRLeafScripts = std::map<std::vector<unsigned char>, std::pair<std::vector<unsigned char>, int>>;
+
+/** The PSBT param byte for an ML-DSA public key size, or nullopt for an invalid size. */
+std::optional<uint8_t> PSBTP2MRParamByte(size_t pq_pk_size);
+
+/** Parse a proprietary input record. Returns false (keep it opaque) unless it is a known "p2mr" input subtype, in
+ *  which case it is added to the typed maps. Throws std::ios_base::failure if a known record is malformed. */
+bool ParseP2MRInputRecord(const PSBTProprietary& prop, PSBTMLDSASigs& sigs, PSBTMLDSADerivations& derivs, PSBTP2MRLeafScripts& leaf_scripts);
+/** Same for an output record (subtype PSBT_P2MR_OUT_LEAF_SCRIPT). */
+bool ParseP2MROutputRecord(const PSBTProprietary& prop, PSBTP2MRLeafScripts& leaf_scripts);
+/** All proprietary records of an input/output in key order: the opaque ones plus those built from the typed maps. */
+std::set<PSBTProprietary> P2MRInputRecords(const std::set<PSBTProprietary>& opaque, const PSBTMLDSASigs& sigs, const PSBTMLDSADerivations& derivs, const PSBTP2MRLeafScripts& leaf_scripts);
+std::set<PSBTProprietary> P2MROutputRecords(const std::set<PSBTProprietary>& opaque, const PSBTP2MRLeafScripts& leaf_scripts);
+/** Throw std::ios_base::failure if any leaf script does not commit to the P2MR witness program of script_pubkey
+ *  (no-op if script_pubkey is not P2MR). */
+void CheckP2MRLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const CScript& script_pubkey);
+/** The P2MR spend data for program that the leaf scripts commit to (entries for other roots are skipped). */
+P2MRSpendData P2MRSpendDataFromLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const uint256& program);
 
 // Takes a stream and multiple arguments and serializes them as if first serialized into a vector and then into the stream
 // The resulting output into the stream has the total serialized length of all of the objects followed by all objects concatenated with each other.
@@ -317,6 +356,11 @@ public:
     std::map<std::pair<CPubKey, uint256>, std::map<CPubKey, std::vector<uint8_t>>> m_musig2_pubnonces;
     // Key is the aggregate pubkey and the script leaf hash, value is a map of participant pubkey to partial_sig
     std::map<std::pair<CPubKey, uint256>, std::map<CPubKey, uint256>> m_musig2_partial_sigs;
+
+    // P2MR (BIP 360) hybrid-leaf fields, stored as proprietary "p2mr" records
+    PSBTMLDSASigs m_mldsa_sigs;
+    PSBTMLDSADerivations m_mldsa_derivations;
+    PSBTP2MRLeafScripts m_p2mr_leaf_scripts;
 
     std::map<std::vector<unsigned char>, std::vector<unsigned char>> unknown;
     std::set<PSBTProprietary> m_proprietary;
@@ -539,8 +583,8 @@ public:
             }
         }
 
-        // Write proprietary things
-        for (const auto& entry : m_proprietary) {
+        // Write proprietary things (including the typed "p2mr" records), in key order
+        for (const auto& entry : P2MRInputRecords(m_proprietary, m_mldsa_sigs, m_mldsa_derivations, m_p2mr_leaf_scripts)) {
             s << entry.key;
             s << entry.value;
         }
@@ -905,7 +949,9 @@ public:
                     this_prop.key = key;
 
                     s >> this_prop.value;
-                    m_proprietary.insert(this_prop);
+                    if (!ParseP2MRInputRecord(this_prop, m_mldsa_sigs, m_mldsa_derivations, m_p2mr_leaf_scripts)) {
+                        m_proprietary.insert(this_prop);
+                    }
                     break;
                 }
                 // Unknown stuff
@@ -920,6 +966,12 @@ public:
 
         if (!found_sep) {
             throw std::ios_base::failure("Separator is missing at the end of an input map");
+        }
+
+        // P2MR leaf scripts must commit to the input's witness program when the UTXO is known.
+        if (!m_p2mr_leaf_scripts.empty()) {
+            CTxOut utxo;
+            if (GetUTXO(utxo)) CheckP2MRLeafScripts(m_p2mr_leaf_scripts, utxo.scriptPubKey);
         }
 
         // Make sure required PSBTv2 fields are present
@@ -949,6 +1001,8 @@ public:
     std::vector<std::tuple<uint8_t, uint8_t, std::vector<unsigned char>>> m_tap_tree;
     std::map<XOnlyPubKey, std::pair<std::set<uint256>, KeyOriginInfo>> m_tap_bip32_paths;
     std::map<CPubKey, std::vector<CPubKey>> m_musig2_participants;
+    // P2MR (BIP 360) leaf scripts, stored as proprietary "p2mr" records
+    PSBTP2MRLeafScripts m_p2mr_leaf_scripts;
 
     std::map<std::vector<unsigned char>, std::vector<unsigned char>> unknown;
     std::set<PSBTProprietary> m_proprietary;
@@ -1006,8 +1060,8 @@ public:
             s << script;
         }
 
-        // Write proprietary things
-        for (const auto& entry : m_proprietary) {
+        // Write proprietary things (including the typed "p2mr" records), in key order
+        for (const auto& entry : P2MROutputRecords(m_proprietary, m_p2mr_leaf_scripts)) {
             s << entry.key;
             s << entry.value;
         }
@@ -1204,7 +1258,7 @@ public:
                     this_prop.key = key;
 
                     s >> this_prop.value;
-                    m_proprietary.insert(this_prop);
+                    if (!ParseP2MROutputRecord(this_prop, m_p2mr_leaf_scripts)) m_proprietary.insert(this_prop);
                     break;
                 }
                 // Unknown stuff
@@ -1221,6 +1275,9 @@ public:
         if (!found_sep) {
             throw std::ios_base::failure("Separator is missing at the end of an output map");
         }
+
+        // P2MR leaf scripts must commit to the output's witness program.
+        CheckP2MRLeafScripts(m_p2mr_leaf_scripts, script);
 
         // Make sure required PSBTv2 fields are present
         if (m_psbt_version >= 2) {

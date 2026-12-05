@@ -14,7 +14,7 @@ from test_framework.blocktools import (
 )
 from test_framework.descriptors import descsum_create
 from test_framework.extendedkey import hardened
-from test_framework.key import H_POINT
+from test_framework.key import H_POINT, TaggedHash
 from test_framework.messages import (
     COutPoint,
     CTransaction,
@@ -23,6 +23,7 @@ from test_framework.messages import (
     MAX_BIP125_RBF_SEQUENCE,
     WITNESS_SCALE_FACTOR,
     ser_compact_size,
+    ser_string,
 )
 from test_framework.psbt import (
     PSBT,
@@ -51,7 +52,7 @@ from test_framework.psbt import (
     PSBT_OUT_TAP_TREE,
     PSBT_OUT_SCRIPT,
 )
-from test_framework.script import CScript, LEAF_VERSION_TAPSCRIPT, OP_TRUE, SIGHASH_ALL, SIGHASH_ANYONECANPAY, hash160
+from test_framework.script import CScript, LEAF_VERSION_HYBRID, LEAF_VERSION_TAPSCRIPT, OP_2, OP_TRUE, SIGHASH_ALL, SIGHASH_ANYONECANPAY, hash160
 from test_framework.script_util import MIN_STANDARD_TX_NONWITNESS_SIZE, output_key_to_p2tr_script
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -383,6 +384,66 @@ class PSBTTest(BitcoinTestFramework):
             proprietary_entry(key=output_key_a, value=b"\xcc", identifier=b"out", subtype=5),
             proprietary_entry(key=output_key_b, value=b"\xff", identifier=b"out", subtype=6),
         ])
+
+    def test_decodepsbt_p2mr_fields(self):
+        self.log.info("Test decodepsbt and combinepsbt with proprietary p2mr fields")
+
+        def p2mr_key(type_byte, subtype, key_data):
+            return bytes([type_byte]) + ser_compact_size(4) + b"p2mr" + ser_compact_size(subtype) + key_data
+
+        leaf_script = bytes(CScript([OP_TRUE]))
+        leaf_hash = TaggedHash("TapLeaf", bytes([LEAF_VERSION_HYBRID]) + ser_string(leaf_script))
+        control = bytes([LEAF_VERSION_HYBRID | 1])  # single-leaf tree: the root is the leaf hash
+        spk = bytes(CScript([OP_2, leaf_hash]))
+        pq_pk = bytes(range(256)) * 5 + bytes(32)  # 1312 bytes (ML-DSA-44)
+        pk_hash = bytes(32)
+        sig = bytes([0x5a]) * 2420
+
+        tx = CTransaction()
+        tx.vin = [CTxIn(outpoint=COutPoint(hash=int('aa' * 32, 16), n=0), scriptSig=b"")]
+        tx.vout = [CTxOut(nValue=1000, scriptPubKey=spk)]
+
+        def make_psbt(input_map, output_map=None):
+            return PSBT(
+                g=PSBTMap({PSBT_GLOBAL_UNSIGNED_TX: tx.serialize()}),
+                i=[PSBTMap({PSBT_IN_WITNESS_UTXO: CTxOut(nValue=2000, scriptPubKey=spk).serialize(), **input_map})],
+                o=[PSBTMap(output_map or {})],
+            ).to_base64()
+
+        sig_key = p2mr_key(PSBT_IN_PROPRIETARY, 0x00, leaf_hash + pk_hash)
+        deriv_key = p2mr_key(PSBT_IN_PROPRIETARY, 0x01, pq_pk)
+        deriv_val = bytes([0x2c]) + bytes.fromhex("deadbeef") + (0x80000057).to_bytes(4, "little") + (1).to_bytes(4, "little")
+        leaf_key = p2mr_key(PSBT_IN_PROPRIETARY, 0x02, control)
+        out_leaf_key = p2mr_key(PSBT_OUT_PROPRIETARY, 0x03, control)
+        unknown_key = p2mr_key(PSBT_IN_PROPRIETARY, 0x09, b"\x01")
+        psbt1 = make_psbt({sig_key: sig, unknown_key: b"\x02"}, {out_leaf_key: leaf_script + bytes([LEAF_VERSION_HYBRID])})
+        psbt2 = make_psbt({deriv_key: deriv_val, leaf_key: leaf_script + bytes([LEAF_VERSION_HYBRID])})
+
+        combined = self.nodes[0].combinepsbt([psbt1, psbt2])
+        # Re-encoding is stable (typed p2mr records are written back in key order).
+        assert_equal(self.nodes[0].combinepsbt([combined]), combined)
+        decoded = self.nodes[0].decodepsbt(combined)
+        inp = decoded["inputs"][0]
+        assert_equal(inp["mldsa_script_sigs"], [{"leaf_hash": leaf_hash.hex(), "pubkey_hash": pk_hash.hex(), "sig": sig.hex()}])
+        assert_equal(inp["mldsa_bip32_derivs"], [{"pubkey": pq_pk.hex(), "param_set": "mldsa44", "master_fingerprint": "deadbeef", "path": "m/87h/1"}])
+        assert_equal(inp["p2mr_leaf_scripts"], [{"control_block": control.hex(), "script": leaf_script.hex(), "leaf_ver": LEAF_VERSION_HYBRID}])
+        assert_equal(decoded["outputs"][0]["p2mr_leaf_scripts"], inp["p2mr_leaf_scripts"])
+        # Only the unknown p2mr subtype stays in the opaque proprietary list.
+        assert_equal([p["subtype"] for p in inp["proprietary"]], [9])
+        assert "proprietary" not in decoded["outputs"][0]
+
+        self.log.info("Test that malformed p2mr fields are rejected")
+        bad = [
+            {sig_key: sig[:-1]},  # wrong ML-DSA signature length
+            {deriv_key: bytes([0x57]) + deriv_val[1:]},  # param byte does not match the public key size
+            {p2mr_key(PSBT_IN_PROPRIETARY, 0x01, pq_pk[:-1]): deriv_val},  # wrong public key size
+            {p2mr_key(PSBT_IN_PROPRIETARY, 0x02, control + b"\x00"): leaf_script + bytes([LEAF_VERSION_HYBRID])},  # control block size
+            {p2mr_key(PSBT_IN_PROPRIETARY, 0x02, bytes([LEAF_VERSION_HYBRID])): leaf_script + bytes([LEAF_VERSION_HYBRID])},  # control byte parity
+            {leaf_key: leaf_script + bytes([LEAF_VERSION_TAPSCRIPT])},  # leaf version mismatch
+            {leaf_key: bytes(CScript([OP_2])) + bytes([LEAF_VERSION_HYBRID])},  # does not commit to the program
+        ]
+        for input_map in bad:
+            assert_raises_rpc_error(-22, "TX decode failed", self.nodes[0].decodepsbt, make_psbt(input_map))
 
     def test_combinepsbt_global_xpub_origin_conflict(self):
         self.log.info("Test that combining PSBTs with conflicting origins for the same xpub keeps a single record")
@@ -1566,6 +1627,7 @@ class PSBTTest(BitcoinTestFramework):
         self.test_decodepsbt_musig2_input_output_types()
 
         self.test_combinepsbt_preserves_proprietary_fields()
+        self.test_decodepsbt_p2mr_fields()
         self.test_combinepsbt_global_xpub_origin_conflict()
         self.test_combinepsbt_tap_leaf_script_conflict()
 

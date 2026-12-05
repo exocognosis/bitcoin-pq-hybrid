@@ -145,7 +145,12 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
 
         if (success) {
             CTransaction ctx = CTransaction(mtx);
-            size_t size(GetVirtualTransactionSize(ctx, GetTransactionSigOpCost(ctx, view, STANDARD_SCRIPT_VERIFY_FLAGS), ::nBytesPerSigOp));
+            // One flag set for the whole transaction: the wallet flags if any input spends P2MR.
+            script_verify_flags flags{STANDARD_SCRIPT_VERIFY_FLAGS};
+            for (const CTxIn& txin : ctx.vin) {
+                if (view.AccessCoin(txin.prevout).out.scriptPubKey.IsPayToMerkleRoot()) flags = WALLET_SCRIPT_VERIFY_FLAGS;
+            }
+            size_t size(GetVirtualTransactionSize(ctx, GetTransactionSigOpCost(ctx, view, flags), ::nBytesPerSigOp));
             result.estimated_vsize = size;
             // Estimate fee rate
             CFeeRate feerate(fee, size);
