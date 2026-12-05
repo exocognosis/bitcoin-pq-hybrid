@@ -30,6 +30,15 @@ from .script import (
 KEY_VERSION_SCHNORR = 0x00
 KEY_VERSION_MLDSA = 0x02
 
+# ML-DSA seed derivation (spec 5.5): xi = TaggedHash("MLDSA/seed", privkey32 || param_byte).
+MLDSA_PARAM_BYTE = {"44": 0x2C, "87": 0x57}
+
+
+def derive_mldsa_seed(privkey, params):
+    """32-byte ML-DSA.KeyGen_internal seed from a 32-byte (hardened BIP32 child) private key."""
+    assert len(privkey) == 32
+    return TaggedHash("MLDSA/seed", privkey + bytes([MLDSA_PARAM_BYTE[params]]))
+
 # BIP-360 makes a depth-0 (single-leaf) P2MR spend succeed without executing the leaf, so T1/T2 always
 # sit at depth 1 next to this provably unspendable sibling: a tapscript (0xc0) leaf whose script is
 # OP_RETURN. Never use an unknown leaf version here (those succeed). (name, script, leaf version)

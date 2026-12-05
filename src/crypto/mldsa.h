@@ -5,9 +5,11 @@
 #ifndef BITCOIN_CRYPTO_MLDSA_H
 #define BITCOIN_CRYPTO_MLDSA_H
 
+#include <support/allocators/secure.h>
 #include <uint256.h>
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -44,6 +46,18 @@ bool VerifyWithContext(ParamSet ps, std::span<const unsigned char> pubkey, std::
  *  FIPS 204 ML-DSA.Sign_internal over M' = 0x00 || len(ctx) || ctx || msg with ctx = MLDSA_CONTEXT). */
 bool SignForTest(ParamSet ps, std::span<const unsigned char, 32> seed, const uint256& msg,
                  std::vector<unsigned char>& sig_out, std::vector<unsigned char>& pk_out);
+
+/** ML-DSA secret key bytes (FIPS 204 skEncode); locked, non-swappable memory, cleansed on free. */
+using SecretKey = std::vector<unsigned char, secure_allocator<unsigned char>>;
+
+/** FIPS 204 ML-DSA.KeyGen_internal(xi). Returns false on failure. */
+bool KeyGenFromSeed(ParamSet ps, std::span<const unsigned char, 32> xi, std::vector<unsigned char>& pk_out, SecretKey& sk_out);
+
+/** Pure ML-DSA signature of a 32-byte message with context MLDSA_CONTEXT. rnd == nullopt gives the hedged
+ *  variant with 32 bytes from GetStrongRandBytes; a supplied rnd (all zero = FIPS deterministic variant) makes
+ *  signing deterministic. Returns false on wrong secret key size or failure. */
+bool Sign(ParamSet ps, const SecretKey& sk, const uint256& msg, std::vector<unsigned char>& sig_out,
+          std::optional<std::array<unsigned char, 32>> rnd = std::nullopt);
 
 } // namespace mldsa
 

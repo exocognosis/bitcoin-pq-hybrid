@@ -58,6 +58,7 @@ add_executable(test_bitcoin
   i2p_tests.cpp
   interfaces_tests.cpp
   key_io_tests.cpp
+  key_mldsa_tests.cpp
   key_tests.cpp
   logging_tests.cpp
   mempool_tests.cpp
@@ -158,6 +159,7 @@ target_json_data_sources(test_bitcoin
   data/key_io_valid.json
   data/mldsa_kat.json
   data/mldsa_python_vectors.json
+  data/mldsa_seed_vectors.json
   data/script_tests.json
   data/sighash.json
   data/siphash.json

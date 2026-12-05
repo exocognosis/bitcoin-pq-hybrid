@@ -4,6 +4,9 @@
 
 #include <crypto/mldsa.h>
 
+#include <random.h>
+#include <support/cleanse.h>
+
 #include <cstring>
 
 // Declarations of the two multi-level builds (see crypto/CMakeLists.txt), taken from the vendored header so that
@@ -80,6 +83,48 @@ bool SignForTest(ParamSet ps, std::span<const unsigned char, 32> seed, const uin
         ? mldsa44_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd, sk.data(), 0)
         : mldsa87_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd, sk.data(), 0)};
     std::memset(sk.data(), 0, sk.size());
+    return ret == 0;
+}
+
+bool KeyGenFromSeed(ParamSet ps, std::span<const unsigned char, 32> xi, std::vector<unsigned char>& pk_out, SecretKey& sk_out)
+{
+    const bool is44{ps == ParamSet::MLDSA44};
+    pk_out.assign(PubKeySize(ps), 0);
+    sk_out.assign(is44 ? MLDSA44_SK_SIZE : MLDSA87_SK_SIZE, 0);
+    const int ret{is44 ? mldsa44_keypair_internal(pk_out.data(), sk_out.data(), xi.data())
+                       : mldsa87_keypair_internal(pk_out.data(), sk_out.data(), xi.data())};
+    if (ret != 0) {
+        pk_out.clear();
+        memory_cleanse(sk_out.data(), sk_out.size());
+        sk_out.clear();
+        return false;
+    }
+    return true;
+}
+
+bool Sign(ParamSet ps, const SecretKey& sk, const uint256& msg, std::vector<unsigned char>& sig_out,
+          std::optional<std::array<unsigned char, 32>> rnd)
+{
+    const bool is44{ps == ParamSet::MLDSA44};
+    if (sk.size() != (is44 ? MLDSA44_SK_SIZE : MLDSA87_SK_SIZE)) return false;
+    std::array<unsigned char, RND_SIZE> r;
+    if (rnd) {
+        r = *rnd;
+    } else {
+        GetStrongRandBytes(r);
+    }
+    // M' = 0x00 (pure) || len(ctx) || ctx
+    const size_t ctxlen{sizeof(MLDSA_CONTEXT) - 1};
+    std::vector<unsigned char> pre(2 + ctxlen);
+    pre[0] = 0;
+    pre[1] = static_cast<unsigned char>(ctxlen);
+    std::memcpy(pre.data() + 2, MLDSA_CONTEXT, ctxlen);
+    sig_out.assign(SigSize(ps), 0);
+    const int ret{is44
+        ? mldsa44_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), r.data(), sk.data(), 0)
+        : mldsa87_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), r.data(), sk.data(), 0)};
+    memory_cleanse(r.data(), r.size());
+    if (ret != 0) sig_out.clear();
     return ret == 0;
 }
 

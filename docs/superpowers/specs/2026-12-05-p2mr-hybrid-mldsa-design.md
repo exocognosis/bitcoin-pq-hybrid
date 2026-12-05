@@ -120,7 +120,7 @@ The opcodes are general at consensus level; the **hybrid requirement is enforced
 
 ### 5.5 Key derivation and deposit addresses
 
-**One seed:** ML-DSA keys come from the same BIP32 seed. For a hardened BIP32 path P, `ξ = TaggedHash("MLDSA/seed", privkey(P) ‖ param_byte)`, then `ML-DSA.KeyGen_internal(ξ)`. Separate purpose path for PQ keys (number assigned in the spec).
+**One seed:** ML-DSA keys come from the same BIP32 seed. For a hardened BIP32 path P, `ξ = TaggedHash("MLDSA/seed", privkey(P) ‖ param_byte)`, then `ML-DSA.KeyGen_internal(ξ)`. The PQ purpose is `MLDSA_BIP32_PURPOSE = 9360` (provisional, not yet registered): paths are `m/9360'/...` and every step is hardened, so `privkey(P)` is always a hardened child. `param_byte` is `0x2c` for ML-DSA-44 and `0x57` for ML-DSA-87 (domain-separating the two parameter sets). `TaggedHash` is the BIP-340 construction. Production signing is hedged (32 fresh bytes from `GetStrongRandBytes` as FIPS 204 `rnd`); deterministic signing is for tests only.
 
 **No xpub derivation for ML-DSA.** Watch-only systems cannot derive new ML-DSA pubkeys. Deposit-address scheme for exchanges:
 - one ML-DSA key per account (exported once to the watch-only system),

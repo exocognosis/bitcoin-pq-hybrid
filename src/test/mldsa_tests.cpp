@@ -12,6 +12,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <array>
 #include <vector>
 
 using namespace mldsa;
@@ -114,6 +115,59 @@ BOOST_AUTO_TEST_CASE(mldsa_python_crosscheck)
             BOOST_CHECK_MESSAGE(pk == Unhex(t["pk"]), name << " vector " << i << " pk");
             BOOST_CHECK_MESSAGE(sig == Unhex(t["sig"]), name << " vector " << i << " sig");
             BOOST_CHECK(Verify(ps, Unhex(t["pk"]), Unhex(t["sig"]), msg));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(keygen_matches_signfortest)
+{
+    for (const auto ps : {ParamSet::MLDSA44, ParamSet::MLDSA87}) {
+        const uint256 seed{uint256::FromHex("0102030405060708091011121314151617181920212223242526272829303132").value()};
+        std::vector<unsigned char> sig, pk_ref, pk;
+        SecretKey sk;
+        BOOST_REQUIRE(SignForTest(ps, std::span<const unsigned char, 32>{seed.begin(), 32}, uint256::ONE, sig, pk_ref));
+        BOOST_REQUIRE(KeyGenFromSeed(ps, std::span<const unsigned char, 32>{seed.begin(), 32}, pk, sk));
+        BOOST_CHECK(pk == pk_ref);
+        BOOST_CHECK(!sk.empty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sign_verify_hedged)
+{
+    for (const auto ps : {ParamSet::MLDSA44, ParamSet::MLDSA87}) {
+        const uint256 seed{uint256::FromHex("a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4c5c6c7c8c9d0d1d2").value()};
+        std::vector<unsigned char> pk, s1, s2;
+        SecretKey sk;
+        BOOST_REQUIRE(KeyGenFromSeed(ps, std::span<const unsigned char, 32>{seed.begin(), 32}, pk, sk));
+        const uint256 msg{uint256::FromHex("0000000000000000000000000000000000000000000000000000000000000042").value()};
+        BOOST_REQUIRE(Sign(ps, sk, msg, s1));
+        BOOST_REQUIRE(Sign(ps, sk, msg, s2));
+        BOOST_CHECK(s1 != s2);
+        BOOST_CHECK(Verify(ps, pk, s1, msg));
+        BOOST_CHECK(Verify(ps, pk, s2, msg));
+        // Wrong-size secret key is rejected.
+        SecretKey bad(sk.begin(), sk.end() - 1);
+        BOOST_CHECK(!Sign(ps, bad, msg, s1));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sign_deterministic_matches_python)
+{
+    UniValue vectors;
+    BOOST_REQUIRE(vectors.read(json_tests::mldsa_python_vectors));
+    const std::pair<const char*, ParamSet> sets[]{{"MLDSA44", ParamSet::MLDSA44}, {"MLDSA87", ParamSet::MLDSA87}};
+    for (const auto& [name, ps] : sets) {
+        const UniValue& vecs{vectors[name]};
+        for (size_t i{0}; i < vecs.size(); ++i) {
+            const UniValue& t{vecs[i]};
+            const auto seed{Unhex(t["seed"])};
+            const uint256 msg{Unhex(t["msg"])};
+            std::vector<unsigned char> pk, sig;
+            SecretKey sk;
+            BOOST_REQUIRE(KeyGenFromSeed(ps, std::span<const unsigned char, 32>{seed.data(), 32}, pk, sk));
+            BOOST_REQUIRE(Sign(ps, sk, msg, sig, std::array<unsigned char, 32>{}));
+            BOOST_CHECK(pk == Unhex(t["pk"]));
+            BOOST_CHECK(sig == Unhex(t["sig"]));
         }
     }
 }
