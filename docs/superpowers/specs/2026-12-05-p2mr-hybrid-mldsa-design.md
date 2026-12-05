@@ -133,12 +133,26 @@ ML-DSA is stateless, so key reuse is safe. Cost: spends from the same account ar
 - **Seed mode** (software wallets, MPC/multisig custody): one-seed backup as above.
 - **HSM-native mode** (keys generated inside a PKCS#11 HSM, never exported): ML-DSA keys are backed up with the HSM's own key-backup mechanism, not the seed. Descriptors accept raw ML-DSA pubkeys without a derivation path. This keeps "no custom HSM firmware" and FIPS key-handling rules intact.
 
+**Rulings (wallet round, R12/R13).**
+- EC keys in `mr()` must be account-level and never use the `9360'` branch or the ML-DSA root key.
+- **Threat model (R13):** the one-seed backup is quantum-safe only if the master xpub (or any ancestor xpub of the `9360'` branch) never appears in plaintext in wallet files, descriptor exports, watch-only setups or auditor handoffs. An encrypted wallet file still contains public data and remains sensitive. The wallet enforces Rule A (descriptor parser) and Rule B (hybrid descriptors only in a wallet that never exposed the root: use a blank wallet; `createwalletdescriptor` and `addhdkey` refuse protected roots). Strongest options: HSM-native mode or a dedicated master seed used only for ML-DSA.
+- Wallet persistence: `ξ` and root data are stored in an encrypted seed record; `listdescriptors private=true` re-renders the xprv form, or refuses with "use backupwallet" if the root data is missing. HSM-native (hex) keys export as hex.
+- No new address type: use `importdescriptors` (non-active, ranged EC + fixed PQ) with `deriveaddresses`/`listdescriptors`.
+
 ### 5.6 Wallet and tooling
 
 - **Descriptors:** `mr(...)` for P2MR if BIP-360 doesn't define one; fragments `mldsa(KEY)`, `hybrid(EC, PQ)`, `hybrid_multi(k, EC…, PQ…)`, and recovery trees via the normal tree syntax. PQ KEY = hex pubkey or key origin `[fp/path]` + param set.
 - **PSBT:** new input/output fields for ML-DSA pubkey derivation, ML-DSA partial signatures (keyed by leaf hash + pubkey hash), and leaf version `0xc4` scripts.
 - **Bitcoin Core wallet:** import/create hybrid descriptors, derive keys per §5.5, sign, finalize. External signers work through PSBT.
 - **BIP-322:** message signing/verification for P2MR hybrid leaves (for proof-of-reserves).
+
+**Rulings (wallet round).**
+- Never a single-leaf hybrid tree (BIP-360 v0.12.0 depth-0 anyone-can-spend): `mr()` adds the `OP_RETURN` sibling. Safe CSV delays only (1..65535 blocks or 512-s units; bit 31 and ignored bits rejected). `hybrid_multi` allows at most 20 key pairs; duplicate keys are rejected.
+- **Activation gate (R12):** before MLDSA_HYBRID is active P2MR outputs are anyone-can-spend, so the wallet refuses to import hybrid descriptors, select P2MR coins or sign. Mainnet never activates in this fork.
+- **PSBT:** proprietary identifier `p2mr` (`0xFC`), subtypes `0x00` ML-DSA signature, `0x01` ML-DSA key origin, `0x02` input leaf script, `0x03` output leaf script. This fork owns the identifier; foreign `p2mr` records with other layouts are rejected. Leaf scripts that do not commit to the known UTXO are pruned. P2MR inputs require SIGHASH_DEFAULT.
+- **BIP-322:** `signmessagebip322`/`verifymessagebip322`. Signatures are emitted without the BIP-322 v2.1 `smp`/`ful`/`pof` prefix (known interop limitation). A proof with only one of the two signatures is invalid.
+- **Fees:** hybrid inputs are sized to the largest leaf the wallet can sign (overpay possible, never underpay); `mr()` is treated as non-segwit in one size path (small overestimate).
+- Specs: `doc/bips/bip-hybrid-mldsa-{derivation,psbt,descriptors}.md`; guide `doc/p2mr-hybrid-mldsa.md`.
 
 ### 5.7 Activation and networks
 

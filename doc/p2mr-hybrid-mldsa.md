@@ -1,6 +1,132 @@
-# Hybrid ML-DSA P2MR fork — working notes
+# Hybrid ML-DSA P2MR: wallet guide
+
+Specs: `doc/bips/bip-hybrid-mldsa.md` (consensus), `bip-hybrid-mldsa-derivation.md`,
+`bip-hybrid-mldsa-psbt.md`, `bip-hybrid-mldsa-descriptors.md` (all Draft). The working notes of the
+implementation follow this guide.
+
+> **WARNING: the one-seed backup is quantum-safe only if the master xpub (or any ancestor xpub of the
+> `9360'` branch) never appears in plaintext anywhere: wallet files, descriptor exports,
+> watch-only setups, auditors.** A quantum attacker who sees that xpub recovers the master private
+> key, and with it every ML-DSA key. The wallet enforces this: Rule A (descriptors: EC keys in `mr()`
+> are account-level and never use the `9360'` branch or the ML-DSA root key) and Rule B (hybrid
+> descriptors only in a wallet that never exposed the root: **use a blank wallet**;
+> `createwalletdescriptor` and `addhdkey` refuse protected roots). An encrypted wallet file still
+> contains public data and remains sensitive. Strongest options: **HSM-native mode** (keys generated
+> inside a PKCS#11 HSM, only public keys in the wallet) or a **dedicated master seed used only for
+> ML-DSA**.
+
+## Before you start
+
+- **Activation gate (R12).** Until MLDSA_HYBRID is active, P2MR outputs are anyone-can-spend. The
+  wallet refuses to import hybrid descriptors, select P2MR coins or sign before activation
+  (`P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active`). Mainnet never
+  activates in this fork; use regtest or a test network.
+- **No new address type.** Create addresses with `importdescriptors` (non-active, ranged EC key plus
+  fixed ML-DSA key), then `deriveaddresses` or `listdescriptors`.
+- Examples use regtest values from `test/functional/wallet_p2mr_hybrid.py`. `tprv...` and `tpub...`
+  stand for keys you generate; `fp` is the 8-hex-digit master fingerprint.
+
+## Seed mode (software wallet)
+
+ML-DSA keys come from the same BIP 32 seed: `ξ = TaggedHash("MLDSA/seed", privkey32 ‖ param_byte)`
+(`0x2c` ML-DSA-44, `0x57` ML-DSA-87) at path `9360'/<0'|1'>/<account>'`, every step hardened, never
+ranged, never from an xpub. EC keys must be account-level (`86h/1h/0h`).
+
+```
+bitcoin-cli createwallet t1_44                       # blank wallet: see Rule B
+bitcoin-cli -rpcwallet=t1_44 importdescriptors '[{"desc":
+  "mr(hybrid([fp/86h/1h/0h]tprv.../0/0,mldsa44(tprv.../9360h/0h/0h)))#checksum",
+  "timestamp":"now"}]'
+bitcoin-cli -rpcwallet=t1_44 listdescriptors             # public form: mldsa44([fp/9360h/0h/0h]hex)
+bitcoin-cli deriveaddresses "<public descriptor>"
+```
+
+Rules: a single leaf is never a depth-0 tree: `mr()` adds the `OP_RETURN` sibling itself. Recovery
+delays are safe values only: 1..65535 blocks or 512-second units (bit 31 and ignored bits are
+rejected). `hybrid_multi` allows at most 20 key pairs and rejects duplicate keys.
+
+Backup: the wallet stores `ξ` and the root data in an encrypted seed record.
+`listdescriptors true` re-renders the `xprv/path` form; if the root data is missing it refuses with
+"use backupwallet". Use `backupwallet` for the wallet file and treat it as sensitive.
+
+## Deposit scheme (exchanges)
+
+One ML-DSA key per account, a fresh EC key per address:
+
+```
+importdescriptors '[{"desc":"mr(hybrid([fp/86h/1h/0h]tprv.../0/*,mldsa44(tprv.../9360h/0h/0h)))#checksum",
+  "timestamp":"now","range":[0,4]}]'
+deriveaddresses "<public descriptor>" "[0,4]"
+```
+
+Each address has a distinct leaf, so addresses stay unique. Privacy trade-off: spends of the same
+account reveal the same ML-DSA key and are linkable. A watch-only system receives the ML-DSA public
+key once (`[fp/9360h/0h/0h]hex`) and never an xpub that is an ancestor of it (see warning).
+
+## Multisig PSBT flow (T2 and T3)
+
+Each cosigner imports the same descriptor with only its own keys private:
+
+```
+mr(hybrid_multi(2,hk(EC1,mldsa44(K1)),hk(EC2,mldsa44(K2)),hk(EC3,mldsa87(K3))))
+```
+
+```
+psbt=$(bitcoin-cli -rpcwallet=a walletcreatefundedpsbt '[{"txid":"..","vout":0}]' '[{"addr":0.5}]' 0 '{"add_inputs":false,"fee_rate":7}' | jq -r .psbt)
+bitcoin-cli -rpcwallet=a walletprocesspsbt $psbt      # complete:false, one ML-DSA sig
+bitcoin-cli -rpcwallet=b walletprocesspsbt <psbt>     # complete:true (2 of 3)
+bitcoin-cli finalizepsbt <psbt>; bitcoin-cli sendrawtransaction <hex>
+```
+
+Cosigners may also sign in parallel and merge with `combinepsbt`. Recovery (T3) is
+`mr({hybrid(EC1,mldsa44(K1)),delayed(10,hybrid(EC2,mldsa87(K2)))})`; the recovery spend is rejected
+`non-BIP68-final` until the delay has passed. P2MR inputs sign with SIGHASH_DEFAULT only
+("P2MR inputs require SIGHASH_DEFAULT").
+
+PSBT fields (proprietary identifier `p2mr`, `0xFC`; this fork owns the identifier): `0x00` ML-DSA
+signature, `0x01` ML-DSA key origin, `0x02` input leaf script, `0x03` output leaf script. Leaf scripts
+that do not commit to the known UTXO are pruned.
+
+## HSM-native flow
+
+Generate the ML-DSA key inside the HSM and export only the public key. Use a watch-only wallet and
+a software wallet that holds the EC key:
+
+```
+mr(hybrid([fp/86h/1h/0h]tpub.../0/0,mldsa44([deadbeef/9360h/0h/0h]<1312-byte pubkey hex>)))
+```
+
+1. `walletcreatefundedpsbt` on the watch-only wallet.
+2. The software wallet adds the Schnorr signature with `walletprocesspsbt`.
+3. The HSM signs the 32-byte sighash (ML-DSA, context `BTC/P2MR/MLDSA/v1`, `key_version 0x02`) and
+   the signature goes into the `p2mr` subtype `0x00` record (key: leaf hash ‖ SHA256(pubkey)).
+4. `finalizepsbt`, `sendrawtransaction`. Either signer may go first.
+
+HSM keys are backed up with the HSM's own mechanism, not with the seed. Hex keys export as hex and
+hold no secret.
+
+## BIP-322 proofs
+
+```
+bitcoin-cli -rpcwallet=t1_44 signmessagebip322 "<address>" "message"
+bitcoin-cli verifymessagebip322 "<address>" "<signature>" "message"
+```
+
+Verification needs no wallet. Known limitations: signatures are currently emitted WITHOUT the
+BIP-322 v2.1 `smp`/`ful`/`pof` prefix, which other software may not accept. A proof with only one of the two
+signatures (Schnorr or ML-DSA) is INVALID. Legacy `signmessage` is unchanged and rejects P2MR addresses.
+
+## Fees
+
+The wallet sizes a hybrid input to the largest leaf it can sign: a fee may be overpaid, never
+underpaid. In one size path `mr()` is treated as non-segwit (a small overestimate).
+
+---
+
+# Hybrid ML-DSA P2MR fork: working notes
 
 Base: Bitcoin Core v32.1 (f0de87f04). Baseline: 374/374 ctest passing (script_assets_tests skipped).
+
 
 ## Codepoint collision check (Task 1, 2026-12-05)
 

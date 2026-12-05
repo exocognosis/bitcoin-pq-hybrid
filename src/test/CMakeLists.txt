@@ -103,6 +103,7 @@ add_executable(test_bitcoin
   script_hybrid_tests.cpp
   script_p2mr_sign_tests.cpp
   psbt_p2mr_tests.cpp
+  hybrid_doc_tests.cpp
   hybrid_template_tests.cpp
   policy_hybrid_tests.cpp
   mldsa_tests.cpp
@@ -177,6 +178,8 @@ target_raw_data_sources(test_bitcoin NAMESPACE test::data
 )
 
 add_windows_application_manifest(test_bitcoin)
+
+target_compile_definitions(test_bitcoin PRIVATE HYBRID_DOC_DIR="${PROJECT_SOURCE_DIR}/doc/bips")
 
 target_link_libraries(test_bitcoin
   core_interface
