@@ -254,6 +254,16 @@ public:
     /** Whether this PubkeyProvider can always provide a public key without cache or private key arguments */
     virtual bool CanSelfExpand() const = 0;
 
+    /** The key's position as written: root fingerprint (origin fingerprint if given, else the key's own) and the
+     *  full path (origin path followed by the derivation steps). A ranged key's final wildcard step is not in
+     *  path; wildcard says whether there is one (and whether it is hardened). Computed from the parsed text alone,
+     *  without deriving keys. nullopt if the key has no single root (musig()). */
+    struct TextualPath {
+        KeyOriginInfo origin;
+        std::optional<bool> wildcard_hardened;
+    };
+    virtual std::optional<TextualPath> GetTextualPath() const { return std::nullopt; }
+
 protected:
     static bool DetermineApostropheUse(StringType type, bool normalized, bool public_apostrophe)
     {
@@ -351,6 +361,14 @@ public:
         return std::make_unique<OriginPubkeyProvider>(m_expr_index, m_origin, m_provider->Clone(), m_apostrophe);
     }
     bool CanSelfExpand() const override { return m_provider->CanSelfExpand(); }
+    std::optional<TextualPath> GetTextualPath() const override
+    {
+        auto inner{m_provider->GetTextualPath()};
+        if (!inner) return std::nullopt;
+        inner->origin.fingerprint = m_origin.fingerprint;
+        inner->origin.path.insert(inner->origin.path.begin(), m_origin.path.begin(), m_origin.path.end());
+        return inner;
+    }
 };
 
 /** An object representing a parsed constant public key in a descriptor. */
@@ -416,6 +434,13 @@ public:
         return std::make_unique<ConstPubkeyProvider>(m_expr_index, m_pubkey, m_xonly);
     }
     bool CanSelfExpand() const final { return true; }
+    std::optional<TextualPath> GetTextualPath() const override
+    {
+        TextualPath ret;
+        const CKeyID id{m_pubkey.GetID()};
+        std::copy_n(id.begin(), ret.origin.fingerprint.size(), ret.origin.fingerprint.begin());
+        return ret;
+    }
 };
 
 enum class DeriveType {
@@ -636,6 +661,15 @@ public:
         return std::make_unique<BIP32PubkeyProvider>(m_expr_index, m_root_extkey, m_path, m_derive, m_apostrophe);
     }
     bool CanSelfExpand() const override { return !IsHardened(); }
+    std::optional<TextualPath> GetTextualPath() const override
+    {
+        TextualPath ret;
+        const CKeyID id{m_root_extkey.pubkey.GetID()};
+        std::copy_n(id.begin(), ret.origin.fingerprint.size(), ret.origin.fingerprint.begin());
+        ret.origin.path = m_path;
+        if (m_derive != DeriveType::NON_RANGED) ret.wildcard_hardened = m_derive == DeriveType::HARDENED_RANGED;
+        return ret;
+    }
 };
 
 /** PubkeyProvider for a musig() expression */
@@ -3002,46 +3036,44 @@ bool IsHybridLeafExpr(std::span<const char> expr)
     return Func("hybrid_multi", e);
 }
 
-/** The origin (fingerprint and full path) of an EC key expression at position 0, if derivable from keys. */
-std::optional<KeyOriginInfo> ECOriginAt0(const PubkeyProvider& key, const SigningProvider& keys)
+/** Keep EC and ML-DSA key derivations apart in mr(), judged on the written paths (not on derivability, so the
+ *  rules hold for public descriptors too): no EC path may start in the 9360h ML-DSA branch (a hardened wildcard as
+ *  the first step could reach it), and no EC key may sit at the exact (root, path) of an ML-DSA key (for a ranged
+ *  EC key: at any index of the same hardening). */
+bool CheckMRKeyPaths(const std::vector<std::vector<std::unique_ptr<DescriptorImpl>>>& leaves, std::string& error)
 {
-    FlatSigningProvider tmp;
-    const auto pub{key.GetPubKey(0, keys, tmp)};
-    if (!pub) return std::nullopt;
-    const auto it{tmp.origins.find(pub->GetID())};
-    if (it == tmp.origins.end()) return std::nullopt;
-    return it->second.second;
-}
-
-/** Keep EC and ML-DSA key derivations apart in mr(): EC paths must not start in the 9360h ML-DSA branch, and no EC
- *  key may sit at the exact (root, path) of an ML-DSA key (for a ranged EC key: at any index). */
-bool CheckMRKeyPaths(const std::vector<std::vector<std::unique_ptr<DescriptorImpl>>>& leaves, const SigningProvider& keys, std::string& error)
-{
-    std::vector<std::pair<KeyOriginInfo, bool>> ec_origins; //!< origin at index 0, ranged
+    constexpr uint32_t MLDSA_BRANCH{MLDSA_BIP32_PURPOSE | 0x80000000U};
+    std::vector<PubkeyProvider::TextualPath> ec_paths;
     std::vector<KeyOriginInfo> pq_origins;
     for (const auto& vec : leaves) {
         for (const auto& desc : vec) {
             const auto& leaf{static_cast<const HybridLeafDescriptor&>(*desc)};
             for (const auto& ec : leaf.GetECKeys()) {
-                auto origin{ECOriginAt0(*ec, keys)};
-                if (!origin) continue; // Not derivable here (hardened steps below an xpub): nothing to compare.
-                if (!origin->path.empty() && origin->path[0] == (MLDSA_BIP32_PURPOSE | 0x80000000U)) {
+                auto tp{ec->GetTextualPath()};
+                if (!tp) continue; // musig(): rejected inside mr() anyway.
+                const auto& path{tp->origin.path};
+                if ((!path.empty() && path[0] == MLDSA_BRANCH) || (path.empty() && tp->wildcard_hardened.value_or(false))) {
                     error = "ec keys must not use the 9360h mldsa branch";
                     return false;
                 }
-                ec_origins.emplace_back(std::move(*origin), ec->IsRange());
+                ec_paths.push_back(std::move(*tp));
             }
             for (const auto& pq : leaf.GetPQKeys()) {
                 if (pq.GetOrigin()) pq_origins.push_back(*pq.GetOrigin());
             }
         }
     }
-    for (const auto& [ec, ranged] : ec_origins) {
+    for (const auto& ec : ec_paths) {
         for (const auto& pq : pq_origins) {
-            if (ec.fingerprint != pq.fingerprint || ec.path.size() != pq.path.size()) continue;
-            const bool same{ranged ? (ec.path.empty() || (std::equal(ec.path.begin(), ec.path.end() - 1, pq.path.begin()) &&
-                                                          (ec.path.back() >> 31) == (pq.path.back() >> 31)))
-                                   : ec.path == pq.path};
+            if (ec.origin.fingerprint != pq.fingerprint) continue;
+            const auto& p{ec.origin.path};
+            bool same;
+            if (ec.wildcard_hardened) {
+                same = pq.path.size() == p.size() + 1 && std::equal(p.begin(), p.end(), pq.path.begin()) &&
+                       bool(pq.path.back() >> 31) == *ec.wildcard_hardened;
+            } else {
+                same = pq.path == p;
+            }
             if (same) {
                 error = "ec and mldsa keys must not share a derivation path";
                 return false;
@@ -3110,7 +3142,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseMR(uint32_t& key_exp_index, st
         return {};
     }
     assert(TaprootBuilder::ValidDepths(depths));
-    if (!CheckMRKeyPaths(leaves, out, error)) return {};
+    if (!CheckMRKeyPaths(leaves, error)) return {};
     for (auto& vec : leaves) {
         if (vec.size() == 1) {
             while (vec.size() < max_providers_len) vec.emplace_back(vec.at(0)->Clone());

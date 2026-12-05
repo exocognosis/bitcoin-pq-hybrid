@@ -1831,6 +1831,12 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_key_rules)
     }
     CheckSingleUnparsable("mr(hybrid(" + MR_XPRV + "/9360h/0/*,mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
     CheckSingleUnparsable("mr(hybrid([deadbeef/9360h]" + MR_EC + ",mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
+    // Judged on the written path, also when the key cannot be derived (hardened steps below an xpub).
+    CheckSingleUnparsable("mr(hybrid(" + xpub + "/9360h/0/*,mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
+    CheckSingleUnparsable("mr(hybrid([" + fp + "/9360h/0h]" + xpub + "/1h/*,mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
+    CheckSingleUnparsable("mr(hybrid(" + xpub + "/*h,mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
+    CheckSingleUnparsable("mr(hybrid(" + xpub + "/1h/*h,mldsa44([" + fp + "/1h/5h]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
+    CheckSingleUnparsable("mr(hybrid([" + fp + "/2h]" + xpub + "/3h,mldsa44([" + fp + "/2h/3h]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
     CheckSingleUnparsable("mr({hybrid([deadbeef/0/5]" + MR_EC + ",mldsa44(" + pq44 + ")),hybrid(" + ec2 + ",mldsa44([deadbeef/0/5]" + pq44b + "))})", "ec and mldsa keys must not share a derivation path");
     CheckSingleUnparsable("mr(hybrid(" + xpub + "/0/*,mldsa44([" + fp + "/0/7]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
     {
