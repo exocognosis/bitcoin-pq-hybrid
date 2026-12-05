@@ -71,6 +71,7 @@ add_executable(fuzz
   miniscript.cpp
   minisketch.cpp
   mini_miner.cpp
+  mldsa.cpp
   muhash.cpp
   multiplication_overflow.cpp
   net.cpp

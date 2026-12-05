@@ -43,3 +43,48 @@ Ruling (coordinator, commit 347866317) — final values:
 | 29,986.91 | 33,347.88 | `MLDSA44Verify` |
 | 79,387.77 | 12,596.40 | `MLDSA87Verify` |
 | 20,053.69 | 49,866.13 | `SchnorrVerify` |
+
+## Worst-case block validation and budget tuning (Task 9)
+
+Benchmarks: `bench_bitcoin -filter='HybridWorstBlock.*|TaprootWorstBlock.*'` (`src/bench/hybrid_block.cpp`), Apple
+silicon, release build (RelWithDebInfo), portable C ML-DSA (no AVX2/NEON), single thread, no signature cache.
+Each iteration validates a whole ~4 MWU block (inputs through `VerifyScript`, plus `PrecomputedTransactionData::Init`).
+Set `HYBRID_BLOCK_INFO=1` to print the block composition.
+
+| benchmark | checks in block | block weight | ms/block | vs Schnorr |
+| :--- | ---: | ---: | ---: | ---: |
+| `HybridWorstBlockMLDSA44` | 1,068 (2 inputs) | 3,993,746 | 33.1 | 49x faster |
+| `HybridWorstBlockMLDSA87` | 552 (1 input) | 3,989,041 | 44.3 | 37x faster |
+| `TaprootWorstBlockSchnorr` | 79,912 (1 input) | 3,995,840 | 1,620.7 | 1x |
+
+Block construction:
+- ML-DSA: a hybrid P2MR leaf stacking `<pk> OP_CHECKSIGADD_MLDSA` against `k <= 990` signatures from the initial
+  stack. The large-element fence forbids copying or reading a large element (no `OP_DUP`/`OP_PICK`/`OP_2DUP`/...), so
+  every check carries its own signature (2,423 / 4,630 witness bytes) and public key (1,315 / 2,595 script bytes):
+  about 3,739 (44) and 7,226 (87) WU per check. Distinct inputs have distinct sighashes, so each is signed separately.
+- Schnorr: a single P2TR script-path input whose tapscript is `<pk> (OP_2DUP OP_CHECKSIGVERIFY)*N OP_NIP`, padded with
+  520-byte push/drop pairs so that `50 + witness size` is exactly consumed (`N = 79,912`; one more check fails with
+  `TAPSCRIPT_VALIDATION_WEIGHT`). Small elements may be duplicated, so the BIP 342 budget (50 WU per check) is the only
+  limit: 50 WU per check, versus 3,739 / 7,226 WU for ML-DSA.
+
+Tuning decision: both ML-DSA blocks are far faster than the worst Schnorr block (per WU, ML-DSA-44 costs ~0.009 us,
+ML-DSA-87 ~0.011 us, Schnorr ~0.41 us), so `VALIDATION_WEIGHT_PER_MLDSA44_SIGOP = 1000` and
+`VALIDATION_WEIGHT_PER_MLDSA87_SIGOP = 2000` are unchanged. The budget never binds for ML-DSA with known keys (ruling
+R9); a leaf mixing Schnorr checks with ML-DSA bytes is bounded by the Schnorr budget (50 WU/check) and so by the
+Schnorr block above. The spec §5.2 and plan Global Constraints text stay as is.
+
+### Fuzz targets (`src/test/fuzz/mldsa.cpp`)
+
+- `mldsa_verify`: arbitrary pk/sig/msg (boundary-biased sizes) never crash; any pk or sig size mismatch makes `Verify` and
+  `VerifyWithContext` return false; for a `SignForTest` signature, `Verify` is true and any single-bit corruption of
+  sig/pk/msg, truncation, extension or wrong parameter set is false.
+- `hybrid_script_eval`: random 0xc4 scripts (large pushes, fence-relevant opcodes, ML-DSA opcodes) and witness items
+  through `EvalScript(HYBRID_TAPSCRIPT)` and through `VerifyScript` on a P2MR output. Asserts: deterministic result; the
+  fence error requires a large element to exist; the element-size error requires an element > 4700; no large value
+  occurs more often on the final stack than in the witness plus script pushes (no copy through the fence); hybrid-only
+  errors never appear for other leaf versions or without `SCRIPT_VERIFY_MLDSA_HYBRID`; an oversized witness element
+  only succeeds when the script contains an `OP_SUCCESSx`.
+- Without libFuzzer the targets are driven over generated corpora: `contrib/hybrid-vectors/gen_fuzz_corpus.py OUTDIR
+  [COUNT] [SEED]`, then `FUZZ=<target> build_fuzz/bin/fuzz OUTDIR`. The fuzz binary refuses to run in a non-Debug build
+  unless `BUILD_FOR_FUZZING` is set, which weakens consensus checks, so `build_fuzz` is configured with
+  `-DCMAKE_BUILD_TYPE=Debug`.
