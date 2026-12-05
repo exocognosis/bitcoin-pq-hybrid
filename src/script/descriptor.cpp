@@ -8,13 +8,16 @@
 #include <attributes.h>
 #include <consensus/consensus.h>
 #include <crypto/hex_base.h>
+#include <crypto/mldsa.h>
 #include <crypto/sha256.h>
 #include <hash.h>
 #include <key.h>
 #include <key_io.h>
+#include <key_mldsa.h>
 #include <musig.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
+#include <script/hybrid_template.h>
 #include <script/interpreter.h>
 #include <script/keyorigin.h>
 #include <script/miniscript.h>
@@ -883,6 +886,9 @@ protected:
      */
     virtual std::vector<CScript> MakeScripts(const std::vector<CPubKey>& pubkeys, std::span<const CScript> scripts, FlatSigningProvider& out) const = 0;
 
+    /** Add private data that is not held by m_pubkey_args (ML-DSA keys in hybrid leaves) to out. */
+    virtual void ExpandPrivateExtra(int pos, const SigningProvider& provider, FlatSigningProvider& out) const {}
+
 public:
     DescriptorImpl(std::vector<std::unique_ptr<PubkeyProvider>> pubkeys, const std::string& name) : m_pubkey_args(std::move(pubkeys)), m_name(name), m_subdescriptor_args() {}
     DescriptorImpl(std::vector<std::unique_ptr<PubkeyProvider>> pubkeys, std::unique_ptr<DescriptorImpl> script, const std::string& name) : m_pubkey_args(std::move(pubkeys)), m_name(name), m_subdescriptor_args(Vector(std::move(script))) {}
@@ -1068,6 +1074,7 @@ public:
         for (const auto& arg : m_subdescriptor_args) {
             arg->ExpandPrivate(pos, provider, out);
         }
+        ExpandPrivateExtra(pos, provider, out);
     }
 
     std::optional<OutputType> GetOutputType() const override { return std::nullopt; }
@@ -1822,6 +1829,289 @@ public:
     }
 };
 
+/** An ML-DSA public key in a hybrid leaf: mldsa44(K) or mldsa87(K).
+ *
+ *  Never ranged and never derived from an xpub (ML-DSA has no public derivation). K is either a fixed hex
+ *  public key (optionally with origin), or an xprv with an all-hardened path from which the key pair is derived
+ *  (CMLDSAKey::FromBIP32). The xprv itself lives in the signing provider; this object holds only public data,
+ *  and the public form is always [origin]hex. */
+class MLDSAPubkeyProvider
+{
+    mldsa::ParamSet m_ps;
+    std::vector<unsigned char> m_pk;
+    std::optional<KeyOriginInfo> m_origin; //!< Full origin of m_pk
+    std::optional<CExtPubKey> m_root;      //!< Derived keys only: the (neutered) xprv
+    KeyPath m_path;                        //!< Derived keys only: the all-hardened path below m_root
+    std::optional<KeyOriginInfo> m_root_origin; //!< Derived keys only: the origin written before the xprv
+    bool m_apostrophe{false};
+
+    std::string Name() const { return m_ps == mldsa::ParamSet::MLDSA44 ? "mldsa44" : "mldsa87"; }
+    static std::string OriginString(const KeyOriginInfo& info, bool apostrophe)
+    {
+        return "[" + HexStr(info.fingerprint) + FormatHDKeypath(info.path, apostrophe) + "]";
+    }
+
+    bool GetRootKey(const SigningProvider& arg, CExtKey& xprv) const
+    {
+        CKey key;
+        if (!m_root || !arg.GetKey(m_root->pubkey.GetID(), key)) return false;
+        xprv = CExtKey{*m_root, key};
+        return true;
+    }
+
+public:
+    //! A fixed public key (hex form).
+    MLDSAPubkeyProvider(mldsa::ParamSet ps, std::vector<unsigned char> pk, std::optional<KeyOriginInfo> origin, bool apostrophe)
+        : m_ps(ps), m_pk(std::move(pk)), m_origin(std::move(origin)), m_apostrophe(apostrophe) {}
+    //! A key derived from root/path; pk is the derived public key, origin its full origin.
+    MLDSAPubkeyProvider(mldsa::ParamSet ps, std::vector<unsigned char> pk, KeyOriginInfo origin, const CExtPubKey& root, KeyPath path, std::optional<KeyOriginInfo> root_origin, bool apostrophe)
+        : m_ps(ps), m_pk(std::move(pk)), m_origin(std::move(origin)), m_root(root), m_path(std::move(path)), m_root_origin(std::move(root_origin)), m_apostrophe(apostrophe) {}
+
+    const std::vector<unsigned char>& GetPubKey() const { return m_pk; }
+
+    std::string ToString(PubkeyProvider::StringType type) const
+    {
+        bool apostrophe{false};
+        switch (type) {
+        case PubkeyProvider::StringType::COMPAT: apostrophe = true; break;
+        case PubkeyProvider::StringType::CANONICAL: apostrophe = false; break;
+        case PubkeyProvider::StringType::PUBLIC: apostrophe = m_apostrophe; break;
+        } // no default case, so the compiler can warn about missing cases
+        return Name() + "(" + (m_origin ? OriginString(*m_origin, apostrophe) : "") + HexStr(m_pk) + ")";
+    }
+
+    std::string ToNormalizedString() const { return ToString(PubkeyProvider::StringType::CANONICAL); }
+
+    //! The xprv form if the private key is in arg; otherwise the public form and false.
+    bool ToPrivateString(const SigningProvider& arg, std::string& out) const
+    {
+        CExtKey xprv;
+        if (!GetRootKey(arg, xprv)) {
+            out = ToString(PubkeyProvider::StringType::PUBLIC);
+            return false;
+        }
+        out = Name() + "(" + (m_root_origin ? OriginString(*m_root_origin, m_apostrophe) : "") + EncodeExtKey(xprv) + FormatHDKeypath(m_path, m_apostrophe) + ")";
+        return true;
+    }
+
+    //! Derive the ML-DSA key pair if the xprv is in arg; nullptr otherwise.
+    std::shared_ptr<const CMLDSAKey> GetPrivKey(const SigningProvider& arg) const
+    {
+        CExtKey xprv;
+        if (!GetRootKey(arg, xprv)) return nullptr;
+        for (uint32_t step : m_path) {
+            if (!xprv.Derive(xprv, step)) return nullptr;
+        }
+        auto key = CMLDSAKey::FromBIP32(xprv.key, m_ps);
+        if (!key || key->GetPubKey() != m_pk) return nullptr;
+        return std::make_shared<const CMLDSAKey>(std::move(*key));
+    }
+
+    bool HavePrivateKeys(const SigningProvider& arg) const
+    {
+        CExtKey xprv;
+        return GetRootKey(arg, xprv);
+    }
+
+    void FillOrigin(FlatSigningProvider& out) const
+    {
+        if (m_origin) out.mldsa_origins[m_pk] = *m_origin;
+    }
+};
+
+/** A hybrid leaf inside mr(): hybrid(EC,PQ) (T1), hybrid_multi(k,hk(EC,PQ),...) (T2), optionally wrapped
+ *  in delayed(N,...) (T3 recovery leaf). The leaf script is built only by BuildHybridLeaf. */
+class HybridLeafDescriptor final : public DescriptorImpl
+{
+    const HybridShape m_shape;
+    const int m_k;
+    const std::vector<MLDSAPubkeyProvider> m_pq;
+    const std::optional<uint32_t> m_delay;
+
+protected:
+    std::vector<CScript> MakeScripts(const std::vector<CPubKey>& keys, std::span<const CScript>, FlatSigningProvider& out) const override
+    {
+        HybridTemplate tmpl;
+        tmpl.shape = m_shape;
+        tmpl.k = m_k;
+        tmpl.csv_delay = m_delay;
+        for (const auto& key : keys) tmpl.ec_keys.emplace_back(key);
+        for (const auto& pq : m_pq) {
+            tmpl.pq_keys.push_back(pq.GetPubKey());
+            pq.FillOrigin(out);
+        }
+        // An invalid leaf yields an empty script, which mr() turns into an expansion without output.
+        return Vector(BuildHybridLeaf(tmpl).value_or(CScript{}));
+    }
+
+    void ExpandPrivateExtra(int, const SigningProvider& provider, FlatSigningProvider& out) const override
+    {
+        for (const auto& pq : m_pq) {
+            auto key = pq.GetPrivKey(provider);
+            if (!key) continue;
+            uint256 hash;
+            CSHA256().Write(pq.GetPubKey().data(), pq.GetPubKey().size()).Finalize(hash.begin());
+            out.mldsa_keys[hash] = std::move(key);
+            pq.FillOrigin(out);
+        }
+    }
+
+public:
+    HybridLeafDescriptor(std::vector<std::unique_ptr<PubkeyProvider>> ec, std::vector<MLDSAPubkeyProvider> pq, HybridShape shape, int k, std::optional<uint32_t> delay)
+        : DescriptorImpl(std::move(ec), shape == HybridShape::SINGLE ? "hybrid" : "hybrid_multi"), m_shape(shape), m_k(k), m_pq(std::move(pq)), m_delay(delay)
+    {
+        assert(m_pubkey_args.size() == m_pq.size());
+    }
+
+    bool IsSingleType() const final { return true; }
+
+    bool HavePrivateKeys(const SigningProvider& arg) const override
+    {
+        if (!DescriptorImpl::HavePrivateKeys(arg)) return false;
+        return std::all_of(m_pq.begin(), m_pq.end(), [&](const auto& pq) { return pq.HavePrivateKeys(arg); });
+    }
+
+    bool ToStringHelper(const SigningProvider* arg, std::string& out, const StringType type, const DescriptorCache* cache = nullptr) const override
+    {
+        const bool is_private{type == StringType::PRIVATE};
+        // For private string output, track if at least one key has a private key available.
+        bool any_success{!is_private};
+        std::vector<std::string> pairs;
+        for (size_t i = 0; i < m_pq.size(); ++i) {
+            std::string ec, pq;
+            switch (type) {
+            case StringType::NORMALIZED:
+                if (!m_pubkey_args[i]->ToNormalizedString(*arg, ec, cache)) return false;
+                pq = m_pq[i].ToNormalizedString();
+                break;
+            case StringType::PRIVATE:
+                any_success = m_pubkey_args[i]->ToPrivateString(*arg, ec) || any_success;
+                any_success = m_pq[i].ToPrivateString(*arg, pq) || any_success;
+                break;
+            case StringType::PUBLIC:
+                ec = m_pubkey_args[i]->ToString(PubkeyProvider::StringType::PUBLIC);
+                pq = m_pq[i].ToString(PubkeyProvider::StringType::PUBLIC);
+                break;
+            case StringType::COMPAT:
+                ec = m_pubkey_args[i]->ToString(PubkeyProvider::StringType::COMPAT);
+                pq = m_pq[i].ToString(PubkeyProvider::StringType::COMPAT);
+                break;
+            case StringType::CANONICAL:
+                ec = m_pubkey_args[i]->ToString(PubkeyProvider::StringType::CANONICAL);
+                pq = m_pq[i].ToString(PubkeyProvider::StringType::CANONICAL);
+                break;
+            }
+            pairs.push_back(ec + "," + pq);
+        }
+        std::string ret;
+        if (m_shape == HybridShape::SINGLE) {
+            ret = "hybrid(" + pairs.at(0) + ")";
+        } else {
+            ret = strprintf("hybrid_multi(%i", m_k);
+            for (const auto& pair : pairs) ret += ",hk(" + pair + ")";
+            ret += ")";
+        }
+        if (m_delay) ret = strprintf("delayed(%u,%s)", *m_delay, ret);
+        out = std::move(ret);
+        return any_success;
+    }
+
+    std::unique_ptr<DescriptorImpl> Clone() const override
+    {
+        std::vector<std::unique_ptr<PubkeyProvider>> ec;
+        ec.reserve(m_pubkey_args.size());
+        for (const auto& arg : m_pubkey_args) ec.push_back(arg->Clone());
+        return std::make_unique<HybridLeafDescriptor>(std::move(ec), m_pq, m_shape, m_k, m_delay);
+    }
+};
+
+/** A parsed mr(TREE) descriptor: a BIP 360 P2MR output whose leaves are hybrid leaves (leaf version 0xc4).
+ *  A single leaf is placed at depth 1 next to UnspendableSiblingScript(), so mr() never yields a depth-0 tree. */
+class MRDescriptor final : public DescriptorImpl
+{
+    std::vector<int> m_depths;
+
+protected:
+    std::vector<CScript> MakeScripts(const std::vector<CPubKey>&, std::span<const CScript> scripts, FlatSigningProvider& out) const override
+    {
+        assert(m_depths.size() == scripts.size());
+        if (scripts.empty()) return {};
+        for (const auto& script : scripts) {
+            if (script.empty()) return {};
+        }
+        // Build the tree with TaprootBuilder; P2MR shares the BIP 341 TapLeaf/TapBranch hashing and only drops
+        // the internal key. The internal key below is a placeholder that is stripped from every control block.
+        TaprootBuilder builder;
+        const bool single{scripts.size() == 1};
+        for (size_t pos = 0; pos < scripts.size(); ++pos) {
+            builder.Add(single ? 1 : m_depths[pos], scripts[pos], LEAF_VERSION_HYBRID);
+        }
+        if (single) builder.Add(1, UnspendableSiblingScript(), TAPROOT_LEAF_TAPSCRIPT);
+        if (!builder.IsComplete()) return {};
+        builder.Finalize(XOnlyPubKey::NUMS_H);
+        const TaprootSpendData tap{builder.GetSpendData()};
+        P2MRSpendData spend;
+        spend.merkle_root = tap.merkle_root;
+        for (const auto& [leaf, control_blocks] : tap.scripts) {
+            const uint256 leaf_hash{ComputeTapleafHash(leaf.second, leaf.first)};
+            for (const auto& cb : control_blocks) {
+                // BIP 360 control block: (leaf version | 1) followed by the Merkle path.
+                std::vector<unsigned char> p2mr_cb{static_cast<unsigned char>(cb.at(0) | 1)};
+                p2mr_cb.insert(p2mr_cb.end(), cb.begin() + TAPROOT_CONTROL_BASE_SIZE, cb.end());
+                if (!Assume(VerifyP2MRCommitment(p2mr_cb, spend.merkle_root, leaf_hash))) return {};
+                spend.scripts[leaf].insert(std::move(p2mr_cb));
+            }
+        }
+        const uint256 program{spend.merkle_root};
+        auto [it, inserted] = out.p2mr_spends.try_emplace(program, spend);
+        if (!inserted) it->second.Merge(std::move(spend));
+        return Vector(GetScriptForDestination(WitnessV2P2MR{program}));
+    }
+
+    bool ToStringSubScriptHelper(const SigningProvider* arg, std::string& ret, const StringType type, const DescriptorCache* cache = nullptr) const override
+    {
+        std::vector<bool> path;
+        const bool is_private{type == StringType::PRIVATE};
+        // For private string output, track if at least one key has a private key available.
+        bool any_success{!is_private};
+        for (size_t pos = 0; pos < m_depths.size(); ++pos) {
+            if (pos) ret += ',';
+            while ((int)path.size() <= m_depths[pos]) {
+                if (path.size()) ret += '{';
+                path.push_back(false);
+            }
+            std::string tmp;
+            const bool subscript_res{m_subdescriptor_args[pos]->ToStringHelper(arg, tmp, type, cache)};
+            if (!is_private && !subscript_res) return false;
+            any_success = any_success || subscript_res;
+            ret += tmp;
+            while (!path.empty() && path.back()) {
+                if (path.size() > 1) ret += '}';
+                path.pop_back();
+            }
+            if (!path.empty()) path.back() = true;
+        }
+        return any_success;
+    }
+
+public:
+    MRDescriptor(std::vector<std::unique_ptr<DescriptorImpl>> leaves, std::vector<int> depths)
+        : DescriptorImpl({}, std::move(leaves), "mr"), m_depths(std::move(depths))
+    {
+        assert(m_subdescriptor_args.size() == m_depths.size());
+    }
+    bool IsSingleType() const final { return true; }
+    std::optional<int64_t> ScriptSize() const override { return 1 + 1 + 32; }
+
+    std::unique_ptr<DescriptorImpl> Clone() const override
+    {
+        std::vector<std::unique_ptr<DescriptorImpl>> leaves;
+        leaves.reserve(m_subdescriptor_args.size());
+        for (const auto& leaf : m_subdescriptor_args) leaves.push_back(leaf->Clone());
+        return std::make_unique<MRDescriptor>(std::move(leaves), m_depths);
+    }
+};
+
 /** A parsed unused(KEY) descriptor */
 class UnusedDescriptor final : public DescriptorImpl
 {
@@ -1850,6 +2140,7 @@ enum class ParseScriptContext {
     P2WSH,   //!< Inside wsh() (script becomes v0 witness script)
     P2TR,    //!< Inside tr() (either internal key, or BIP342 script leaf)
     MUSIG,   //!< Inside musig() (implies P2TR, cannot have nested musig())
+    P2MR,    //!< EC key inside a hybrid leaf of mr() (x-only keys, like a tr() script leaf)
 };
 
 /**
@@ -1994,7 +2285,7 @@ std::vector<std::unique_ptr<PubkeyProvider>> ParsePubkeyInner(uint32_t& key_exp_
                     error = "Uncompressed keys are not allowed";
                     return {};
                 }
-            } else if (data.size() == 32 && ctx == ParseScriptContext::P2TR) {
+            } else if (data.size() == 32 && (ctx == ParseScriptContext::P2TR || ctx == ParseScriptContext::P2MR)) {
                 unsigned char fullkey[33] = {0x02};
                 std::copy(data.begin(), data.end(), fullkey + 1);
                 pubkey.Set(std::begin(fullkey), std::end(fullkey));
@@ -2012,7 +2303,7 @@ std::vector<std::unique_ptr<PubkeyProvider>> ParsePubkeyInner(uint32_t& key_exp_
             if (permit_uncompressed || key.IsCompressed()) {
                 CPubKey pubkey = key.GetPubKey();
                 out.keys.emplace(pubkey.GetID(), key);
-                ret.emplace_back(std::make_unique<ConstPubkeyProvider>(key_exp_index, pubkey, ctx == ParseScriptContext::P2TR));
+                ret.emplace_back(std::make_unique<ConstPubkeyProvider>(key_exp_index, pubkey, ctx == ParseScriptContext::P2TR || ctx == ParseScriptContext::P2MR));
                 ++key_exp_index;
                 return ret;
             } else {
@@ -2372,12 +2663,337 @@ struct KeyParser {
 
 /** Parse a script in a particular context. */
 // NOLINTNEXTLINE(misc-no-recursion)
+/** Parse the K in mldsa44(K)/mldsa87(K): [origin]hex, or [origin]xprv/path with every step hardened. */
+std::optional<MLDSAPubkeyProvider> ParseMLDSAKey(std::span<const char> sp, mldsa::ParamSet ps, FlatSigningProvider& out, std::string& error)
+{
+    const char* name{ps == mldsa::ParamSet::MLDSA44 ? "mldsa44" : "mldsa87"};
+    bool apostrophe{false};
+    std::optional<KeyOriginInfo> origin;
+    auto origin_split = Split(sp, ']');
+    if (origin_split.size() > 2) {
+        error = "Multiple ']' characters found for a single pubkey";
+        return std::nullopt;
+    }
+    if (origin_split.size() == 2) {
+        if (origin_split[0].empty() || origin_split[0][0] != '[') {
+            error = "Key origin start '[ character expected but not found";
+            return std::nullopt;
+        }
+        auto slash_split = Split(origin_split[0].subspan(1), '/');
+        const std::string fpr_hex(slash_split[0].begin(), slash_split[0].end());
+        if (fpr_hex.size() != 8 || !IsHex(fpr_hex)) {
+            error = strprintf("Fingerprint '%s' is not 4 bytes of hex", fpr_hex);
+            return std::nullopt;
+        }
+        KeyOriginInfo info;
+        const auto fpr_bytes{ParseHex(fpr_hex)};
+        std::copy_n(fpr_bytes.begin(), info.fingerprint.size(), info.fingerprint.begin());
+        std::vector<KeyPath> path;
+        if (!ParseKeyPath(slash_split, path, apostrophe, error, /*allow_multipath=*/false)) return std::nullopt;
+        info.path = path.at(0);
+        origin = std::move(info);
+    }
+    const auto split = Split(origin_split.back(), '/');
+    const std::string str(split[0].begin(), split[0].end());
+    for (size_t i = 1; i < split.size(); ++i) {
+        const std::string_view elem(split[i].begin(), split[i].end());
+        if (elem.starts_with('*') || elem.find('<') != elem.npos) {
+            error = "mldsa keys cannot be ranged";
+            return std::nullopt;
+        }
+    }
+    if (split.size() == 1 && IsHex(str)) {
+        auto pk = ParseHex(str);
+        if (pk.size() != mldsa::PubKeySize(ps)) {
+            error = strprintf("mldsa key has wrong size for %s", name);
+            return std::nullopt;
+        }
+        return MLDSAPubkeyProvider{ps, std::move(pk), std::move(origin), apostrophe};
+    }
+    const CExtKey extkey{DecodeExtKey(str)};
+    if (!extkey.key.IsValid()) {
+        if (DecodeExtPubKey(str).pubkey.IsValid() || DecodeSecret(str).IsValid()) {
+            error = "mldsa keys require a hardened private derivation path";
+        } else {
+            error = strprintf("%s(): key '%s' is not valid", name, str.substr(0, 16));
+        }
+        return std::nullopt;
+    }
+    std::vector<KeyPath> paths;
+    if (!ParseKeyPath(split, paths, apostrophe, error, /*allow_multipath=*/false)) return std::nullopt;
+    const KeyPath& path{paths.at(0)};
+    if (path.empty() || !std::all_of(path.begin(), path.end(), [](uint32_t step) { return step >> 31; })) {
+        error = "mldsa keys require a hardened private derivation path";
+        return std::nullopt;
+    }
+    CExtKey child{extkey};
+    for (uint32_t step : path) {
+        if (!child.Derive(child, step)) {
+            error = strprintf("%s(): key derivation failed", name);
+            return std::nullopt;
+        }
+    }
+    const auto key{CMLDSAKey::FromBIP32(child.key, ps)};
+    if (!key) {
+        error = strprintf("%s(): key derivation failed", name);
+        return std::nullopt;
+    }
+    const CExtPubKey root{extkey.Neuter()};
+    KeyOriginInfo full;
+    if (origin) {
+        full = *origin;
+    } else {
+        const CKeyID id{root.pubkey.GetID()};
+        std::copy_n(id.begin(), full.fingerprint.size(), full.fingerprint.begin());
+    }
+    full.path.insert(full.path.end(), path.begin(), path.end());
+    out.keys.emplace(root.pubkey.GetID(), extkey.key);
+    return MLDSAPubkeyProvider{ps, key->GetPubKey(), std::move(full), root, path, std::move(origin), apostrophe};
+}
+
+/** Parse one leaf of mr(): hybrid(EC,PQ), hybrid_multi(k,hk(EC,PQ),...) or delayed(N,LEAF).
+ *  Returns one descriptor per multipath index. */
+// NOLINTNEXTLINE(misc-no-recursion)
+std::vector<std::unique_ptr<DescriptorImpl>> ParseHybridLeaf(uint32_t& key_exp_index, std::span<const char> expr, FlatSigningProvider& out, std::string& error)
+{
+    using namespace script;
+    std::optional<uint32_t> delay;
+    if (Func("delayed", expr)) {
+        const auto n_sp{Expr(expr)};
+        const auto n{ToIntegral<uint32_t>(std::string_view{n_sp.begin(), n_sp.end()})};
+        if (!n || !IsSafeHybridCsvDelay(*n)) {
+            error = "unsafe csv delay";
+            return {};
+        }
+        if (!Const(",", expr)) {
+            error = "delayed(): expected ','";
+            return {};
+        }
+        delay = *n;
+        auto inner{Expr(expr)};
+        if (expr.size()) {
+            error = "delayed(): expected ')'";
+            return {};
+        }
+        expr = inner;
+        if (Func("delayed", inner)) {
+            error = "delayed() cannot be nested";
+            return {};
+        }
+    }
+
+    std::vector<std::vector<std::unique_ptr<PubkeyProvider>>> ec;
+    std::vector<MLDSAPubkeyProvider> pq;
+    // Parse "EC,mldsaNN(K)" (the arguments of hybrid() or hk()).
+    const auto parse_pair = [&](std::span<const char> args, const char* fname) -> bool {
+        const auto ec_sp{Expr(args)};
+        auto keys = ParsePubkey(key_exp_index, ec_sp, ParseScriptContext::P2MR, out, error);
+        if (keys.empty()) {
+            error = strprintf("%s(): %s", fname, error);
+            return false;
+        }
+        if (!Const(",", args)) {
+            error = strprintf("%s(): expected ','", fname);
+            return false;
+        }
+        auto pq_sp{Expr(args)};
+        if (args.size()) {
+            error = strprintf("%s(): expected ')'", fname);
+            return false;
+        }
+        std::optional<mldsa::ParamSet> ps;
+        if (Func("mldsa44", pq_sp)) {
+            ps = mldsa::ParamSet::MLDSA44;
+        } else if (Func("mldsa87", pq_sp)) {
+            ps = mldsa::ParamSet::MLDSA87;
+        } else {
+            error = strprintf("%s(): expected mldsa44() or mldsa87() key", fname);
+            return false;
+        }
+        auto key{ParseMLDSAKey(pq_sp, *ps, out, error)};
+        if (!key) return false;
+        ec.push_back(std::move(keys));
+        pq.push_back(std::move(*key));
+        return true;
+    };
+
+    HybridShape shape;
+    int k{1};
+    if (Func("hybrid", expr)) {
+        shape = HybridShape::SINGLE;
+        if (!parse_pair(expr, "hybrid")) return {};
+    } else if (Func("hybrid_multi", expr)) {
+        shape = HybridShape::MULTI;
+        const auto k_sp{Expr(expr)};
+        const auto k_parsed{ToIntegral<int>(std::string_view{k_sp.begin(), k_sp.end()})};
+        while (expr.size()) {
+            if (!Const(",", expr)) {
+                error = "hybrid_multi(): expected ','";
+                return {};
+            }
+            auto pair{Expr(expr)};
+            if (!Func("hk", pair)) {
+                error = "hybrid_multi(): expected hk(EC,PQ) key pairs";
+                return {};
+            }
+            if (!parse_pair(pair, "hk")) return {};
+        }
+        if (pq.size() > MAX_HYBRID_MULTI_KEYS) {
+            error = strprintf("hybrid_multi supports at most %u key pairs", MAX_HYBRID_MULTI_KEYS);
+            return {};
+        }
+        if (!k_parsed || *k_parsed < 1 || static_cast<size_t>(*k_parsed) > pq.size()) {
+            error = "hybrid_multi key pairs must have k between 1 and n";
+            return {};
+        }
+        k = *k_parsed;
+    } else {
+        error = "mr() leaves must be hybrid(), hybrid_multi() or delayed()";
+        return {};
+    }
+
+    // The leaf script comes only from BuildHybridLeaf: check the template with placeholder (valid) EC keys.
+    HybridTemplate check;
+    check.shape = shape;
+    check.k = k;
+    check.csv_delay = delay;
+    for (const auto& key : pq) {
+        check.ec_keys.push_back(XOnlyPubKey::NUMS_H);
+        check.pq_keys.push_back(key.GetPubKey());
+    }
+    if (!BuildHybridLeaf(check)) {
+        error = "invalid hybrid leaf";
+        return {};
+    }
+
+    // Multipath EC keys: every key expression has either 1 or the same number of paths.
+    size_t paths{1};
+    for (const auto& keys : ec) paths = std::max(paths, keys.size());
+    for (auto& keys : ec) {
+        if (keys.size() == 1) {
+            while (keys.size() < paths) keys.push_back(keys.at(0)->Clone());
+        } else if (keys.size() != paths) {
+            error = "mr(): Multipath key expressions have mismatched lengths";
+            return {};
+        }
+    }
+    std::vector<std::unique_ptr<DescriptorImpl>> ret;
+    for (size_t i = 0; i < paths; ++i) {
+        std::vector<std::unique_ptr<PubkeyProvider>> providers;
+        for (auto& keys : ec) providers.push_back(std::move(keys.at(i)));
+        ret.push_back(std::make_unique<HybridLeafDescriptor>(std::move(providers), pq, shape, k, delay));
+    }
+    return ret;
+}
+
+/** Whether expr is one of the hybrid leaf fragments. */
+bool IsHybridLeafExpr(std::span<const char> expr)
+{
+    using namespace script;
+    auto e{expr};
+    if (Func("delayed", e)) return true;
+    e = expr;
+    if (Func("hybrid", e)) return true;
+    e = expr;
+    return Func("hybrid_multi", e);
+}
+
+/** Parse the argument of mr(TREE). */
+std::vector<std::unique_ptr<DescriptorImpl>> ParseMR(uint32_t& key_exp_index, std::span<const char> expr, FlatSigningProvider& out, std::string& error)
+{
+    using namespace script;
+    if (expr.empty()) {
+        error = "mr() requires at least one hybrid leaf";
+        return {};
+    }
+    size_t max_providers_len{1};
+    std::vector<std::vector<std::unique_ptr<DescriptorImpl>>> leaves;
+    std::vector<int> depths;
+    bool non_hybrid{false};
+    // Same tree grammar as tr(): branches[i] == false: left branch in the i'th step from the top; true: right branch.
+    std::vector<bool> branches;
+    do {
+        while (Const("{", expr)) {
+            branches.push_back(false);
+            if (branches.size() > P2MR_CONTROL_MAX_NODE_COUNT) {
+                error = strprintf("mr() supports at most %i nesting levels", P2MR_CONTROL_MAX_NODE_COUNT);
+                return {};
+            }
+        }
+        const auto sarg{Expr(expr)};
+        if (IsHybridLeafExpr(sarg)) {
+            leaves.emplace_back(ParseHybridLeaf(key_exp_index, sarg, out, error));
+            if (leaves.back().empty()) return {};
+            max_providers_len = std::max(max_providers_len, leaves.back().size());
+            depths.push_back(branches.size());
+        } else {
+            non_hybrid = true;
+        }
+        while (branches.size() && branches.back()) {
+            if (!Const("}", expr)) {
+                error = "mr(): expected '}' after script expression";
+                return {};
+            }
+            branches.pop_back();
+        }
+        if (branches.size() && !branches.back()) {
+            if (!Const(",", expr)) {
+                error = "mr(): expected ',' after script expression";
+                return {};
+            }
+            branches.back() = true;
+        }
+    } while (branches.size());
+    if (expr.size()) {
+        error = "mr(): expected ')' after script expression";
+        return {};
+    }
+    if (leaves.empty()) {
+        error = "mr() requires at least one hybrid leaf";
+        return {};
+    }
+    if (non_hybrid) {
+        error = "mr() leaves must be hybrid(), hybrid_multi() or delayed()";
+        return {};
+    }
+    assert(TaprootBuilder::ValidDepths(depths));
+    for (auto& vec : leaves) {
+        if (vec.size() == 1) {
+            while (vec.size() < max_providers_len) vec.emplace_back(vec.at(0)->Clone());
+        } else if (vec.size() != max_providers_len) {
+            error = "mr(): Multipath subscripts have mismatched lengths";
+            return {};
+        }
+    }
+    std::vector<std::unique_ptr<DescriptorImpl>> ret;
+    for (size_t i = 0; i < max_providers_len; ++i) {
+        std::vector<std::unique_ptr<DescriptorImpl>> this_leaves;
+        this_leaves.reserve(leaves.size());
+        for (auto& vec : leaves) this_leaves.emplace_back(std::move(vec.at(i)));
+        ret.emplace_back(std::make_unique<MRDescriptor>(std::move(this_leaves), depths));
+    }
+    return ret;
+}
+
 std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index, std::span<const char>& sp, ParseScriptContext ctx, FlatSigningProvider& out, std::string& error)
 {
     using namespace script;
     Assume(ctx == ParseScriptContext::TOP || ctx == ParseScriptContext::P2SH || ctx == ParseScriptContext::P2WSH || ctx == ParseScriptContext::P2TR);
     std::vector<std::unique_ptr<DescriptorImpl>> ret;
     auto expr = Expr(sp);
+    for (const char* fragment : {"hybrid", "hybrid_multi", "hk", "delayed", "mldsa44", "mldsa87"}) {
+        auto e{expr};
+        if (Func(fragment, e)) {
+            error = strprintf("Can only have %s() inside mr()", fragment);
+            return {};
+        }
+    }
+    if (ctx == ParseScriptContext::TOP && Func("mr", expr)) {
+        return ParseMR(key_exp_index, expr, out, error);
+    } else if (Func("mr", expr)) {
+        error = "Can only have mr() at top level";
+        return {};
+    }
     if (Func("pk", expr)) {
         auto pubkeys = ParsePubkey(key_exp_index, expr, ctx, out, error);
         if (pubkeys.empty()) {
@@ -2811,6 +3427,72 @@ std::unique_ptr<DescriptorImpl> InferMultiA(const CScript& script, ParseScriptCo
 }
 
 // NOLINTNEXTLINE(misc-no-recursion)
+/** Infer mr(...) from a P2MR output whose spend data the provider knows. Every leaf must be a hybrid leaf, except
+ *  the unspendable sibling next to a single hybrid leaf at depth 1 (the only shape mr() produces with it). */
+std::unique_ptr<DescriptorImpl> InferMR(const CScript& script, const uint256& program, const SigningProvider& provider)
+{
+    P2MRSpendData spend;
+    if (!provider.GetP2MRSpendData(program, spend) || spend.merkle_root != program) return nullptr;
+    // Reuse InferTaprootTree: present the tree as a taproot one with the placeholder internal key NUMS_H
+    // (P2MR control block = taproot control block without the internal key).
+    TaprootSpendData tap;
+    tap.internal_key = XOnlyPubKey::NUMS_H;
+    tap.merkle_root = program;
+    for (const auto& [leaf, control_blocks] : spend.scripts) {
+        for (const auto& cb : control_blocks) {
+            if (cb.empty()) continue;
+            std::vector<unsigned char> tap_cb{cb[0]};
+            tap_cb.insert(tap_cb.end(), XOnlyPubKey::NUMS_H.begin(), XOnlyPubKey::NUMS_H.end());
+            tap_cb.insert(tap_cb.end(), cb.begin() + 1, cb.end());
+            tap.scripts[leaf].insert(std::move(tap_cb));
+        }
+    }
+    const auto output{XOnlyPubKey::NUMS_H.CreateTapTweak(&program)};
+    if (!output) return nullptr;
+    const auto tree{InferTaprootTree(tap, output->first)};
+    if (!tree) return nullptr;
+
+    std::vector<std::unique_ptr<DescriptorImpl>> leaves;
+    std::vector<int> depths;
+    size_t siblings{0};
+    for (const auto& [depth, leaf_script, leaf_ver] : *tree) {
+        const CScript leaf{leaf_script.begin(), leaf_script.end()};
+        if (leaf_ver == TAPROOT_LEAF_TAPSCRIPT && leaf == UnspendableSiblingScript()) {
+            ++siblings;
+            continue;
+        }
+        if (leaf_ver != LEAF_VERSION_HYBRID) return nullptr;
+        const auto tmpl{MatchHybridLeaf(leaf)};
+        if (!tmpl) return nullptr;
+        std::vector<std::unique_ptr<PubkeyProvider>> ec;
+        std::vector<MLDSAPubkeyProvider> pq;
+        for (size_t i = 0; i < tmpl->ec_keys.size(); ++i) {
+            ec.push_back(InferXOnlyPubkey(tmpl->ec_keys[i], ParseScriptContext::P2TR, provider));
+            const auto& pk{tmpl->pq_keys[i]};
+            const auto ps{mldsa::ParamSetFromPubKeySize(pk.size())};
+            if (!ps) return nullptr;
+            KeyOriginInfo info;
+            std::optional<KeyOriginInfo> origin;
+            if (provider.GetMLDSAKeyOrigin(pk, info)) origin = std::move(info);
+            pq.emplace_back(*ps, pk, std::move(origin), /*apostrophe=*/false);
+        }
+        leaves.push_back(std::make_unique<HybridLeafDescriptor>(std::move(ec), std::move(pq), tmpl->shape, tmpl->k, tmpl->csv_delay));
+        depths.push_back(depth);
+    }
+    if (siblings > 0) {
+        if (siblings != 1 || leaves.size() != 1 || depths[0] != 1) return nullptr;
+        depths[0] = 0;
+    } else if (leaves.size() < 2) {
+        return nullptr; // A depth-0 tree is never produced by mr().
+    }
+    auto desc{std::make_unique<MRDescriptor>(std::move(leaves), std::move(depths))};
+    // Only return a descriptor that reproduces this exact output.
+    FlatSigningProvider dummy;
+    std::vector<CScript> spks;
+    if (!desc->Expand(0, DUMMY_SIGNING_PROVIDER, spks, dummy) || spks.size() != 1 || spks[0] != script) return nullptr;
+    return desc;
+}
+
 std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptContext ctx, const SigningProvider& provider)
 {
     if (ctx == ParseScriptContext::P2TR && script.size() == 34 && script[0] == 32 && script[33] == OP_CHECKSIG) {
@@ -2923,6 +3605,11 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
                 return std::make_unique<RawTRDescriptor>(std::move(key));
             }
         }
+    }
+
+    if (txntype == TxoutType::WITNESS_V2_P2MR && ctx == ParseScriptContext::TOP) {
+        auto ret{InferMR(script, uint256{data[0]}, provider)};
+        if (ret) return ret;
     }
 
     if (ctx == ParseScriptContext::P2WSH || ctx == ParseScriptContext::P2TR) {

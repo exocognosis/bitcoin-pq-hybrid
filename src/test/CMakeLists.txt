@@ -155,6 +155,7 @@ target_json_data_sources(test_bitcoin
   data/base58_encode_decode.json
   data/bip341_wallet_vectors.json
   data/bip360_vectors.json
+  data/hybrid_descriptor_vectors.json
   data/hybrid_mldsa_vectors.json
   data/hybrid_template_vectors.json
   data/blockfilters.json
