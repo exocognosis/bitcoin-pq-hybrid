@@ -479,6 +479,21 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         res = w.importdescriptors([{"desc": descsum_create(f"wpkh({master}/84h/1h/0h/0/*)"), "timestamp": "now"}])[0]
         assert_equal(res["error"]["message"], ROOT_B_ERROR)
 
+        self.log.info("  createwalletdescriptor and addhdkey cannot store a protected root either")
+        pq_root, other = xprv("r13-pq"), xprv("r13-other")
+        node.createwallet("r13_c", blank=True)
+        wc = node.get_wallet_rpc("r13_c")
+        self.import_mr(wc, f"mr(hybrid({ec_key(root)},mldsa44({pq_root.to_string()}/9360h/0h/0h)))")
+        assert_raises_rpc_error(-4, ROOT_B_ERROR, wc.addhdkey, pq_root.to_string())
+        assert_raises_rpc_error(-4, ROOT_B_ERROR, wc.createwalletdescriptor, "bech32m", hdkey=pq_root.pubkey().to_string())
+        assert_equal(wc.addhdkey(other.to_string())["xpub"], other.pubkey().to_string())
+        wc.createwalletdescriptor("bech32m", hdkey=other.pubkey().to_string())
+        wc.createwalletdescriptor("bech32")  # no hdkey: the active descriptors' key
+        assert_raises_rpc_error(-4, ROOT_B_ERROR, wc.createwalletdescriptor, "legacy", hdkey=pq_root.pubkey().to_string())
+        stored = " ".join(d["desc"] for d in wc.listdescriptors()["descriptors"])
+        assert pq_root.pubkey().to_string() not in stored
+        assert wc.getnewaddress(address_type="bech32").startswith("bcrt1q")
+
     def run_wallet_tool(self, name, *args):
         node = self.nodes[0]
         base = [f"-datadir={node.datadir_path}", f"-chain={self.chain}", f"-wallet={name}"]

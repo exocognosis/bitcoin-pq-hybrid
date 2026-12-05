@@ -3710,6 +3710,10 @@ DescriptorScriptPubKeyMan& CWallet::SetupDescriptorScriptPubKeyMan(WalletBatch& 
     if (IsLocked()) {
         throw std::runtime_error(std::string(__func__) + ": Wallet is locked, cannot setup new descriptors");
     }
+    // R13: the generated descriptor stores master_key's xpub; never for a protected ML-DSA root.
+    if (auto exposure{CheckMLDSARootExposure(*GenerateWalletDescriptor(master_key.Neuter(), output_type, internal).descriptor)}; !exposure) {
+        throw std::runtime_error(util::ErrorString(exposure).original);
+    }
     auto spk_manager = DescriptorScriptPubKeyMan::GenerateNewSingleSig(*this, batch, m_keypool_size, master_key, output_type, internal);
     DescriptorScriptPubKeyMan* out = spk_manager.get();
     uint256 id = spk_manager->GetID();
@@ -3895,6 +3899,11 @@ util::Result<std::reference_wrapper<DescriptorScriptPubKeyMan>> CWallet::AddWall
     AssertLockHeld(cs_wallet);
 
     Assert(IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS));
+
+    // R13: every descriptor the wallet stores passes through here (import, addhdkey, ...).
+    if (auto exposure{CheckMLDSARootExposure(*desc.descriptor)}; !exposure) {
+        return util::Error{util::ErrorString(exposure)};
+    }
 
     auto spk_man = GetDescriptorScriptPubKeyMan(desc);
     if (spk_man) {

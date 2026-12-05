@@ -813,7 +813,11 @@ static RPCMethod createwalletdescriptor()
             for (bool internal : internals) {
                 WalletDescriptor w_desc = GenerateWalletDescriptor(xpub, *output_type, internal);
                 if (!pwallet->GetDescriptorScriptPubKeyMan(w_desc)) {
-                    spkms.emplace_back(pwallet->SetupDescriptorScriptPubKeyMan(batch, active_hdkey, *output_type, internal));
+                    try {
+                        spkms.emplace_back(pwallet->SetupDescriptorScriptPubKeyMan(batch, active_hdkey, *output_type, internal));
+                    } catch (const std::runtime_error& e) {
+                        throw JSONRPCError(RPC_WALLET_ERROR, e.what());
+                    }
                 }
             }
             if (spkms.empty()) {
