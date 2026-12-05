@@ -166,6 +166,7 @@
 **Interfaces:**
 - Produces: `mldsa.keygen(seed: bytes, params: str) -> (pk: bytes, sk: bytes)`, `mldsa.sign(sk: bytes, msg: bytes, ctx: bytes, rnd: bytes = b"\x00"*32) -> bytes`, `mldsa.verify(pk, msg, sig, ctx) -> bool`, `params in {"44","87"}`.
 - `hybrid.t1_script(ec_xonly: bytes, pq_pk: bytes) -> CScript`, `hybrid.t2_script(k: int, ec_keys: list[bytes], pq_keys: list[bytes]) -> CScript`, `hybrid.t3_tree(primary: CScript, recovery: CScript, delay: int)`, `hybrid.sighash(tx, input_index, spent_outputs, leaf, key_version: int, hash_type: int) -> bytes`.
+- `hybrid.UNSPENDABLE_SIBLING_LEAF` = leaf version 0xc0, script `OP_RETURN`; `t1_tree(...)`/`t2_tree(...)` return two-leaf P2MR trees (template + sibling) — never a single-leaf tree (spec §5.3).
 - `script.py`: `OP_CHECKSIG_MLDSA`, `OP_CHECKSIGADD_MLDSA`, `LEAF_VERSION_HYBRID`.
 
 - [ ] **Step 1: Failing self-tests:** `mldsa.py` verifies every entry in `src/test/data/mldsa_kat.json`; keygen+sign+verify roundtrip for 44 and 87; signatures from the Python signer pass C++ `Verify` (cross-check through Task 8's functional test).
@@ -178,6 +179,8 @@
 
 - [ ] **Step 1: Write tests:**
   - `feature_p2mr_hybrid.py`: fund and spend T1 (44 and 87), T2 2-of-3, T3 recovery leaf after CSV delay (and rejection before delay); failure cases (each missing signature, bad ML-DSA sig) rejected from blocks; activation boundary with `-testactivationheight=p2mr@100,mldsa_hybrid@200`: invalid-ML-DSA `0xc4` spend mined via `submitblock` at height 199 accepted, at 200 rejected (Review Focus 5).
+  - Adversarial (must all fail): for T1, T2, T3 — no signatures; Schnorr only; ML-DSA only; reveal script with empty witness items.
+  - Depth-0 danger: a bare single-leaf hybrid tree is spendable by consensus with no signatures (BIP-360 rule) and is rejected by policy as non-standard.
   - `mempool_p2mr_hybrid.py`: `testmempoolaccept` allowed for T1–T3; rejected with reason strings for each Task 6 policy case.
 - [ ] **Step 2: Run** `build/test/functional/test_runner.py feature_p2mr_hybrid.py mempool_p2mr_hybrid.py` → PASS (if any fail, fix in the owning task's code).
 - [ ] **Step 3: Commit** `test: functional tests for hybrid ML-DSA P2MR spends`.

@@ -100,6 +100,8 @@ Mirror BIP-342 `OP_CHECKSIG` / `OP_CHECKSIGADD`:
 
 The opcodes are general at consensus level; the **hybrid requirement is enforced by standard templates, descriptors and wallet policy**, not consensus. *Call (mine), flagged for the user:* consensus-level "must have both" is awkward in a script system and would leave dead weight once EC is fully broken; templates give the same guarantee to everyone who uses them.
 
+**Never a single-leaf tree.** BIP-360 (v0.12.0, deliberate rule with a test vector) makes a depth-0 P2MR spend succeed *without executing the leaf*: anyone who knows the script can spend it. So T1 and T2 always sit at depth 1 next to a fixed, provably unspendable sibling: the leaf-version `0xc0` leaf whose script is `OP_RETURN` (auditors can recompute its leaf hash). Cost: +32 bytes witness (8 vB). Never use an unknown leaf version as the sibling (those succeed). Wallets, descriptors and the custodian guide must reject single-leaf hybrid trees; depth-0 P2MR spends are non-standard. *Call (mine).*
+
 - **T1 — single hybrid**
   `<ec_xonly> OP_CHECKSIGVERIFY <mldsa_pk> OP_CHECKSIG_MLDSA`
 - **T2 — k-of-n hybrid**
