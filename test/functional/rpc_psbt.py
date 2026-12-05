@@ -445,6 +445,23 @@ class PSBTTest(BitcoinTestFramework):
         for input_map in bad:
             assert_raises_rpc_error(-22, "TX decode failed", self.nodes[0].decodepsbt, make_psbt(input_map))
 
+        self.log.info("Test that a foreign P2MR input does not make a non-default sighash fail for the wallet's own inputs")
+        node = self.nodes[0]
+        utxo = node.listunspent()[0]
+        mixed = node.createpsbt([{"txid": utxo["txid"], "vout": utxo["vout"]}, {"txid": "bb" * 32, "vout": 0}],
+                                [{node.getnewaddress(): Decimal(utxo["amount"]) - Decimal("0.001")}])
+        mixed = PSBT.from_base64(mixed)
+        mixed.i[1].map[PSBT_IN_WITNESS_UTXO] = CTxOut(nValue=2000, scriptPubKey=spk).serialize()
+        mixed = mixed.to_base64()
+        res = node.walletprocesspsbt(psbt=mixed, sign=True, sighashtype="ALL")
+        assert_equal(res["complete"], False)
+        dec = node.decodepsbt(res["psbt"])
+        assert any(k in dec["inputs"][0] for k in ("partial_signatures", "taproot_key_path_sig", "final_scriptSig", "final_scriptwitness")), dec["inputs"][0].keys()
+        assert "sighash" not in dec["inputs"][1]
+        # Explicit signing of the P2MR input itself with a non-default sighash is still an error.
+        desc = descsum_create("wpkh(" + node.getaddressinfo(node.getnewaddress())["pubkey"] + ")")
+        assert_raises_rpc_error(-8, "P2MR inputs require SIGHASH_DEFAULT", node.descriptorprocesspsbt, mixed, [desc], "ALL")
+
     def test_combinepsbt_global_xpub_origin_conflict(self):
         self.log.info("Test that combining PSBTs with conflicting origins for the same xpub keeps a single record")
 

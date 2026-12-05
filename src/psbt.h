@@ -148,6 +148,10 @@ std::set<PSBTProprietary> P2MROutputRecords(const std::set<PSBTProprietary>& opa
 /** Throw std::ios_base::failure if any leaf script does not commit to the P2MR witness program of script_pubkey
  *  (no-op if script_pubkey is not P2MR). */
 void CheckP2MRLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const CScript& script_pubkey);
+/** Whether a leaf script (well-formed control block) commits to the P2MR program of script_pubkey (false if not P2MR). */
+bool P2MRLeafScriptCommits(const std::vector<unsigned char>& control, const std::pair<std::vector<unsigned char>, int>& leaf, const CScript& script_pubkey);
+/** The leaf scripts that commit to the P2MR program of script_pubkey (none if it is not P2MR). */
+PSBTP2MRLeafScripts CommittingP2MRLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const CScript& script_pubkey);
 /** The P2MR spend data for program that the leaf scripts commit to (entries for other roots are skipped). */
 P2MRSpendData P2MRSpendDataFromLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const uint256& program);
 
@@ -369,6 +373,10 @@ public:
     void FillSignatureData(SignatureData& sigdata) const;
     void FromSignatureData(const SignatureData& sigdata);
     void Merge(const PSBTInput& input);
+    /** The leaf scripts to serialize: if the UTXO is known and P2MR, only those that commit to its program. */
+    PSBTP2MRLeafScripts SerializableP2MRLeafScripts() const;
+    /** Drop leaf scripts that do not commit to the known P2MR UTXO (no-op while the UTXO is unknown). */
+    void PruneP2MRLeafScripts();
     uint32_t GetVersion() const { return m_psbt_version; }
     COutPoint GetOutPoint() const;
     /**
@@ -584,7 +592,7 @@ public:
         }
 
         // Write proprietary things (including the typed "p2mr" records), in key order
-        for (const auto& entry : P2MRInputRecords(m_proprietary, m_mldsa_sigs, m_mldsa_derivations, m_p2mr_leaf_scripts)) {
+        for (const auto& entry : P2MRInputRecords(m_proprietary, m_mldsa_sigs, m_mldsa_derivations, SerializableP2MRLeafScripts())) {
             s << entry.key;
             s << entry.value;
         }
@@ -1061,7 +1069,7 @@ public:
         }
 
         // Write proprietary things (including the typed "p2mr" records), in key order
-        for (const auto& entry : P2MROutputRecords(m_proprietary, m_p2mr_leaf_scripts)) {
+        for (const auto& entry : P2MROutputRecords(m_proprietary, CommittingP2MRLeafScripts(m_p2mr_leaf_scripts, script))) {
             s << entry.key;
             s << entry.value;
         }
@@ -1276,7 +1284,10 @@ public:
             throw std::ios_base::failure("Separator is missing at the end of an output map");
         }
 
-        // P2MR leaf scripts must commit to the output's witness program.
+        // P2MR leaf scripts are only allowed on P2MR outputs and must commit to the output's witness program.
+        if (!m_p2mr_leaf_scripts.empty() && !script.IsPayToMerkleRoot()) {
+            throw std::ios_base::failure("P2MR leaf script on a non-P2MR output");
+        }
         CheckP2MRLeafScripts(m_p2mr_leaf_scripts, script);
 
         // Make sure required PSBTv2 fields are present

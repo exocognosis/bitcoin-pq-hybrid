@@ -1404,6 +1404,7 @@ std::optional<PSBTError> DescriptorScriptPubKeyMan::FillPSBT(PartiallySignedTran
 
         std::unique_ptr<FlatSigningProvider> keys = std::make_unique<FlatSigningProvider>();
         std::unique_ptr<FlatSigningProvider> script_keys = GetSigningProvider(script, /*include_private=*/options.sign);
+        const bool have_script_provider{script_keys != nullptr};
         if (script_keys) {
             keys->Merge(std::move(*script_keys));
         } else {
@@ -1446,6 +1447,11 @@ std::optional<PSBTError> DescriptorScriptPubKeyMan::FillPSBT(PartiallySignedTran
         }
 
         const auto sign_result = SignPSBTInput(HidingSigningProvider(keys.get(), /*hide_secret=*/!options.sign, /*hide_origin=*/!options.bip32_derivs), psbtx, i, &txdata, options, /*out_sigdata=*/nullptr);
+        // A P2MR input this SPKM has no signing provider for is not ours: a non-default sighash requested for the
+        // whole PSBT is not an error for it (SignPSBTInput leaves its sighash_type untouched).
+        if (!sign_result.has_value() && sign_result.error() == PSBTError::P2MR_SIGHASH && !have_script_provider) {
+            continue;
+        }
         if (!sign_result.has_value() && sign_result.error() != PSBTError::INCOMPLETE) {
             return sign_result.error();
         }

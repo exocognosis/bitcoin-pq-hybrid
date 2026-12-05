@@ -1460,6 +1460,7 @@ static RPCMethod decodepsbt()
             for (const auto& [pq_pk, deriv] : input.m_mldsa_derivations) {
                 UniValue obj(UniValue::VOBJ);
                 obj.pushKV("pubkey", HexStr(pq_pk));
+                // Deserialization and FromSignatureData only store PSBT_P2MR_PARAM_MLDSA44 or PSBT_P2MR_PARAM_MLDSA87.
                 obj.pushKV("param_set", deriv.first == PSBT_P2MR_PARAM_MLDSA87 ? "mldsa87" : "mldsa44");
                 obj.pushKV("master_fingerprint", strprintf("%08x", ReadBE32(deriv.second.fingerprint.data())));
                 obj.pushKV("path", WriteHDKeypath(deriv.second.path));

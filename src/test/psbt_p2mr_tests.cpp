@@ -28,6 +28,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -110,12 +111,12 @@ Tree MakeTree(const CScript& leaf)
     return t;
 }
 
-PartiallySignedTransaction MakePSBT(const CScript& prev_spk, uint32_t version = 0)
+PartiallySignedTransaction MakePSBT(const CScript& prev_spk, uint32_t version = 0, const std::optional<CScript>& out_spk = std::nullopt)
 {
     CMutableTransaction mtx;
     mtx.version = 2;
     mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
-    mtx.vout.emplace_back(AMOUNT - 1000, CScript() << OP_TRUE);
+    mtx.vout.emplace_back(AMOUNT - 1000, out_spk ? *out_spk : prev_spk); // pays back to the same script by default
     PartiallySignedTransaction psbt(mtx, version);
     psbt.inputs[0].witness_utxo = CTxOut{AMOUNT, prev_spk};
     return psbt;
@@ -551,6 +552,72 @@ BOOST_AUTO_TEST_CASE(data_from_transaction_partial_p2mr)
     CMutableTransaction full_tx{mtx};
     full_tx.vin[0].scriptWitness = full.scriptWitness;
     BOOST_CHECK(DataFromTransaction(full_tx, 0, prevout, &txdata).complete);
+}
+
+BOOST_AUTO_TEST_CASE(unchecked_leaf_scripts_never_break_decoding)
+{
+    const HybridKeyPair k{0x11, mldsa::ParamSet::MLDSA44};
+    const Tree t{MakeTree(T1(k))};
+    FlatSigningProvider keys_only{Provider(k, t)};
+    keys_only.p2mr_spends.clear();
+    const std::pair<valtype, int> valid{Bytes(t.leaf), LEAF_VERSION_HYBRID};
+    const std::pair<valtype, int> bogus{Bytes(CScript() << OP_TRUE), LEAF_VERSION_HYBRID}; // same control block, wrong leaf
+
+    // A UTXO-less PSBT carries a bogus entry under the valid leaf's control block; it decodes (nothing to check).
+    PartiallySignedTransaction no_utxo{MakePSBT(t.spk)};
+    no_utxo.inputs[0].witness_utxo.SetNull();
+    no_utxo.inputs[0].m_p2mr_leaf_scripts[t.leaf_cb] = bogus;
+    const PartiallySignedTransaction bogus_psbt{RoundTrip(no_utxo)};
+    BOOST_CHECK(bogus_psbt.inputs[0].m_p2mr_leaf_scripts.at(t.leaf_cb) == bogus);
+
+    PartiallySignedTransaction with_utxo{MakePSBT(t.spk)};
+    with_utxo.inputs[0].m_p2mr_leaf_scripts[t.leaf_cb] = valid;
+
+    // Combined in either order with a UTXO-bearing PSBT that has the valid leaf: the valid leaf wins, the result
+    // decodes, signs and finalizes.
+    for (bool bogus_first : {true, false}) {
+        auto combined{bogus_first ? CombinePSBTs({bogus_psbt, with_utxo}) : CombinePSBTs({with_utxo, bogus_psbt})};
+        BOOST_REQUIRE(combined);
+        BOOST_CHECK(combined->inputs[0].m_p2mr_leaf_scripts.at(t.leaf_cb) == valid);
+        PartiallySignedTransaction rt{RoundTrip(*combined)};
+        BOOST_CHECK(rt.inputs[0].m_p2mr_leaf_scripts.at(t.leaf_cb) == valid);
+        auto txdata{PrecomputePSBTData(rt)};
+        BOOST_REQUIRE(txdata);
+        BOOST_CHECK(SignPSBTInput(keys_only, rt, 0, &*txdata, {.finalize = false}).has_value());
+        BOOST_CHECK(FinalizePSBT(rt));
+    }
+
+    // Adding the UTXO afterwards (as utxoupdatepsbt / walletprocesspsbt do): the bogus entry is dropped on
+    // serialization and by signing, and the PSBT still decodes.
+    PartiallySignedTransaction later{bogus_psbt};
+    later.inputs[0].m_p2mr_leaf_scripts[ControlBlock(LEAF_VERSION_HYBRID, uint256::ONE)] = valid; // a second bogus entry
+    later.inputs[0].witness_utxo = CTxOut{AMOUNT, t.spk};
+    auto decoded{Decode(Encode(later))};
+    BOOST_REQUIRE_MESSAGE(decoded, util::ErrorString(decoded).original);
+    BOOST_CHECK(decoded->inputs[0].m_p2mr_leaf_scripts.empty());
+    later.inputs[0].PruneP2MRLeafScripts();
+    BOOST_CHECK(later.inputs[0].m_p2mr_leaf_scripts.empty());
+    // The signer re-adds the valid leaf from its own spend data.
+    auto txdata{PrecomputePSBTData(later)};
+    BOOST_CHECK(SignPSBTInput(Provider(k, t), later, 0, &*txdata, {.finalize = false}).has_value());
+    BOOST_CHECK(later.inputs[0].m_p2mr_leaf_scripts.at(t.leaf_cb) == valid);
+    BOOST_CHECK(Decode(Encode(later)));
+}
+
+BOOST_AUTO_TEST_CASE(leaf_scripts_on_non_p2mr_output_rejected)
+{
+    const HybridKeyPair k{0x11, mldsa::ParamSet::MLDSA44};
+    const Tree t{MakeTree(T1(k))};
+    const valtype leaf_val{Concat(Bytes(t.leaf), {LEAF_VERSION_HYBRID})};
+    PartiallySignedTransaction psbt{MakePSBT(t.spk, 0, CScript() << OP_TRUE)};
+    psbt.outputs[0].m_proprietary.insert(P2MRRecord(0x03, t.leaf_cb, leaf_val));
+    BOOST_CHECK(!Decode(Encode(psbt)));
+    // A typed entry on a non-P2MR output is never written.
+    PartiallySignedTransaction typed{MakePSBT(t.spk, 0, CScript() << OP_TRUE)};
+    typed.outputs[0].m_p2mr_leaf_scripts[t.leaf_cb] = {Bytes(t.leaf), LEAF_VERSION_HYBRID};
+    auto rt{Decode(Encode(typed))};
+    BOOST_REQUIRE(rt);
+    BOOST_CHECK(rt->outputs[0].m_p2mr_leaf_scripts.empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

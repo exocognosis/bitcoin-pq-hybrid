@@ -154,15 +154,44 @@ std::set<PSBTProprietary> P2MROutputRecords(const std::set<PSBTProprietary>& opa
     return out;
 }
 
+bool P2MRLeafScriptCommits(const std::vector<unsigned char>& control, const std::pair<std::vector<unsigned char>, int>& leaf, const CScript& script_pubkey)
+{
+    if (!script_pubkey.IsPayToMerkleRoot()) return false;
+    if (control.size() < P2MR_CONTROL_BASE_SIZE || control.size() > P2MR_CONTROL_MAX_SIZE ||
+        (control.size() - P2MR_CONTROL_BASE_SIZE) % P2MR_CONTROL_NODE_SIZE != 0) return false;
+    const std::span program{script_pubkey.begin() + 2, script_pubkey.end()};
+    return VerifyP2MRCommitment(control, program, ComputeTapleafHash(leaf.second, leaf.first));
+}
+
+PSBTP2MRLeafScripts CommittingP2MRLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const CScript& script_pubkey)
+{
+    PSBTP2MRLeafScripts out;
+    for (const auto& [control, leaf] : leaf_scripts) {
+        if (P2MRLeafScriptCommits(control, leaf, script_pubkey)) out.emplace(control, leaf);
+    }
+    return out;
+}
+
 void CheckP2MRLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const CScript& script_pubkey)
 {
     if (!script_pubkey.IsPayToMerkleRoot()) return;
-    const std::span program{script_pubkey.begin() + 2, script_pubkey.end()};
     for (const auto& [control, leaf] : leaf_scripts) {
-        if (!VerifyP2MRCommitment(control, program, ComputeTapleafHash(leaf.second, leaf.first))) {
+        if (!P2MRLeafScriptCommits(control, leaf, script_pubkey)) {
             throw std::ios_base::failure("P2MR leaf script does not commit to the witness program");
         }
     }
+}
+
+PSBTP2MRLeafScripts PSBTInput::SerializableP2MRLeafScripts() const
+{
+    CTxOut utxo;
+    if (m_p2mr_leaf_scripts.empty() || !GetUTXO(utxo) || !utxo.scriptPubKey.IsPayToMerkleRoot()) return m_p2mr_leaf_scripts;
+    return CommittingP2MRLeafScripts(m_p2mr_leaf_scripts, utxo.scriptPubKey);
+}
+
+void PSBTInput::PruneP2MRLeafScripts()
+{
+    m_p2mr_leaf_scripts = SerializableP2MRLeafScripts();
 }
 
 P2MRSpendData P2MRSpendDataFromLeafScripts(const PSBTP2MRLeafScripts& leaf_scripts, const uint256& program)
@@ -634,7 +663,18 @@ void PSBTInput::Merge(const PSBTInput& input)
     m_tap_bip32_paths.insert(input.m_tap_bip32_paths.begin(), input.m_tap_bip32_paths.end());
     m_mldsa_sigs.insert(input.m_mldsa_sigs.begin(), input.m_mldsa_sigs.end());
     m_mldsa_derivations.insert(input.m_mldsa_derivations.begin(), input.m_mldsa_derivations.end());
-    m_p2mr_leaf_scripts.insert(input.m_p2mr_leaf_scripts.begin(), input.m_p2mr_leaf_scripts.end());
+    // Leaf scripts: on a control block collision prefer the entry that commits to the (now merged) UTXO's program,
+    // then drop every entry that does not, so unchecked entries can never make the PSBT undecodable.
+    CTxOut utxo;
+    const bool have_p2mr_utxo{GetUTXO(utxo) && utxo.scriptPubKey.IsPayToMerkleRoot()};
+    for (const auto& [control, leaf] : input.m_p2mr_leaf_scripts) {
+        auto [it, inserted] = m_p2mr_leaf_scripts.emplace(control, leaf);
+        if (!inserted && have_p2mr_utxo && !P2MRLeafScriptCommits(it->first, it->second, utxo.scriptPubKey) &&
+            P2MRLeafScriptCommits(control, leaf, utxo.scriptPubKey)) {
+            it->second = leaf;
+        }
+    }
+    PruneP2MRLeafScripts();
 
     if (redeem_script.empty() && !input.redeem_script.empty()) redeem_script = input.redeem_script;
     if (witness_script.empty() && !input.witness_script.empty()) witness_script = input.witness_script;
@@ -736,7 +776,13 @@ void PSBTOutput::Merge(const PSBTOutput& output)
     m_proprietary.insert(output.m_proprietary.begin(), output.m_proprietary.end());
     unknown.insert(output.unknown.begin(), output.unknown.end());
     m_tap_bip32_paths.insert(output.m_tap_bip32_paths.begin(), output.m_tap_bip32_paths.end());
-    m_p2mr_leaf_scripts.insert(output.m_p2mr_leaf_scripts.begin(), output.m_p2mr_leaf_scripts.end());
+    for (const auto& [control, leaf] : output.m_p2mr_leaf_scripts) {
+        auto [it, inserted] = m_p2mr_leaf_scripts.emplace(control, leaf);
+        if (!inserted && !P2MRLeafScriptCommits(it->first, it->second, script) && P2MRLeafScriptCommits(control, leaf, script)) {
+            it->second = leaf;
+        }
+    }
+    m_p2mr_leaf_scripts = CommittingP2MRLeafScripts(m_p2mr_leaf_scripts, script);
 
     if (redeem_script.empty() && !output.redeem_script.empty()) redeem_script = output.redeem_script;
     if (witness_script.empty() && !output.witness_script.empty()) witness_script = output.witness_script;
@@ -854,6 +900,9 @@ util::Expected<void, PSBTError> SignPSBTInput(const SigningProvider& provider, P
     if (PSBTInputSignedAndVerified(psbt, index, txdata)) {
         return {};
     }
+
+    // Drop P2MR leaf scripts that do not commit to the (known) UTXO before using them.
+    input.PruneP2MRLeafScripts();
 
     // Fill SignatureData with input info
     SignatureData sigdata;
