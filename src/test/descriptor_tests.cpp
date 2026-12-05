@@ -14,6 +14,7 @@
 #include <script/hybrid_template.h>
 #include <script/interpreter.h>
 #include <script/sign.h>
+#include <serialize.h>
 #include <test/data/hybrid_descriptor_vectors.json.h>
 #include <test/util/setup_common.h>
 #include <univalue.h>
@@ -1486,7 +1487,7 @@ uint256 MrProgram(const CScript& spk)
 }
 
 //! Spend the P2MR output with the provider and check the result against consensus+policy flags.
-void MrSignAndVerify(const CScript& spk, const FlatSigningProvider& provider, uint32_t sequence = CTxIn::SEQUENCE_FINAL)
+std::vector<std::vector<unsigned char>> MrSignAndVerify(const CScript& spk, const FlatSigningProvider& provider, uint32_t sequence = CTxIn::SEQUENCE_FINAL)
 {
     constexpr CAmount amount{100'000};
     CMutableTransaction mtx;
@@ -1504,6 +1505,7 @@ void MrSignAndVerify(const CScript& spk, const FlatSigningProvider& provider, ui
     BOOST_CHECK_MESSAGE(VerifyScript(sd.scriptSig, spk, &sd.scriptWitness, WALLET_SCRIPT_VERIFY_FLAGS,
                                      MutableTransactionSignatureChecker(&mtx, 0, amount, txdata, MissingDataBehavior::FAIL), &err),
                         ScriptErrorString(err));
+    return sd.scriptWitness.stack;
 }
 } // namespace
 
@@ -1745,6 +1747,115 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_errors)
     const std::string fixed{"mr(hybrid(" + MR_EC + ",mldsa44(" + pq44 + ")))"};
     FlatSigningProvider keys;
     BOOST_CHECK_EQUAL(MrParse(fixed, keys)->ToString(), fixed + "#y7w0jrsf");
+}
+
+
+BOOST_AUTO_TEST_CASE(mr_descriptor_max_satisfaction)
+{
+    const std::string pq44{PqHex(mldsa::MLDSA44_PUBKEY_SIZE, 0x51)};
+    const std::string xpub{MrXpub(MR_XPRV2)};
+    // (descriptor, sequence): the real signed witness must equal the estimate (fixed-size signatures).
+    const std::vector<std::pair<std::string, uint32_t>> cases{
+        {"mr(hybrid(" + MR_XPRV + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", CTxIn::SEQUENCE_FINAL},
+        {"mr(hybrid(" + MR_XPRV + "/0/*,mldsa87(" + MR_XPRV + "/9360h/1h)))", CTxIn::SEQUENCE_FINAL},
+        {"mr(hybrid_multi(2,hk(" + MR_XPRV + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)),hk(" + MR_XPRV + "/1/*,mldsa44(" + MR_XPRV + "/9360h/1h)),hk(" + MR_XPRV2 + "/0/*,mldsa44(" + MR_XPRV2 + "/9360h/0h))))", CTxIn::SEQUENCE_FINAL},
+        // T3: only the (larger, ML-DSA-87) recovery leaf is signable.
+        {"mr({hybrid(" + xpub + "/5/*,mldsa44(" + pq44 + ")),delayed(144,hybrid(" + MR_XPRV2 + "/0/*,mldsa87(" + MR_XPRV2 + "/9360h/3h)))})", 144},
+    };
+    for (const auto& [str, sequence] : cases) {
+        FlatSigningProvider keys, out;
+        auto desc = MrParse(str, keys);
+        const CScript spk{MrExpand(*desc, 2, keys, out)};
+        desc->ExpandPrivate(2, keys, out);
+        const auto stack{MrSignAndVerify(spk, out, sequence)};
+        const auto weight{desc->MaxSatisfactionWeight(false)};
+        const auto elems{desc->MaxSatisfactionElems()};
+        BOOST_REQUIRE(weight && elems);
+        BOOST_CHECK(desc->MaxSatisfactionWeight(true) == weight);
+        BOOST_CHECK_EQUAL(static_cast<size_t>(*elems), stack.size());
+        BOOST_CHECK_EQUAL(static_cast<size_t>(*weight + GetSizeOfCompactSize(*elems)), GetSerializeSize(stack));
+    }
+    // Mixed parameter sets: the k largest pairs count; empty slots are one byte each.
+    FlatSigningProvider keys;
+    auto mixed = MrParse("mr(hybrid_multi(1,hk(" + xpub + "/0/*,mldsa44(" + pq44 + ")),hk(" + xpub + "/1/*,mldsa87(" + PqHex(mldsa::MLDSA87_PUBKEY_SIZE, 0x52) + "))))", keys);
+    FlatSigningProvider out;
+    const CScript spk{MrExpand(*mixed, 0, keys, out)};
+    const auto& leaf{*out.p2mr_spends.at(MrProgram(spk)).scripts.begin()};
+    const size_t script{leaf.first.first.size() == 1 ? std::next(out.p2mr_spends.at(MrProgram(spk)).scripts.begin())->first.first.size() : leaf.first.first.size()};
+    const int64_t expect{(1 + 64) + 3 + 4627 + 1 + 1 + int64_t(GetSizeOfCompactSize(script) + script) + 1 + 33};
+    BOOST_CHECK_EQUAL(*mixed->MaxSatisfactionWeight(false), expect);
+    BOOST_CHECK_EQUAL(*mixed->MaxSatisfactionElems(), 6);
+}
+
+BOOST_AUTO_TEST_CASE(mr_descriptor_key_rules)
+{
+    const std::string pq44{PqHex(mldsa::MLDSA44_PUBKEY_SIZE, 0x61)}, pq44b{PqHex(mldsa::MLDSA44_PUBKEY_SIZE, 0x62)};
+    const std::string xpub{MrXpub(MR_XPRV)};
+    const std::string fp{MrFingerprint(MR_XPRV)};
+    const std::string ec2{"79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"};
+    const auto pair = [](const std::string& ec, const std::string& pq) { return "hk(" + ec + ",mldsa44(" + pq + "))"; };
+
+    // Duplicate keys in hybrid_multi.
+    CheckSingleUnparsable("mr(hybrid_multi(1," + pair(MR_EC, pq44) + "," + pair(ec2, pq44) + "))", "hybrid_multi keys must be unique");
+    CheckSingleUnparsable("mr(hybrid_multi(1," + pair(MR_EC, pq44) + "," + pair(MR_EC, pq44b) + "))", "hybrid_multi keys must be unique");
+    CheckSingleUnparsable("mr(hybrid_multi(1," + pair(xpub + "/3", pq44) + "," + pair(MR_XPRV + "/3", pq44b) + "))", "hybrid_multi keys must be unique");
+    // Ranged EC duplicates: no output at any colliding index.
+    {
+        FlatSigningProvider keys, out;
+        auto desc = MrParse("mr(hybrid_multi(1," + pair(xpub + "/0/*", pq44) + "," + pair(xpub + "/0/*", pq44b) + "))", keys);
+        std::vector<CScript> spks;
+        desc->Expand(0, keys, spks, out);
+        BOOST_CHECK(spks.empty());
+        // A ranged key colliding with a fixed one only at index 4.
+        CExtPubKey k{DecodeExtPubKey(xpub)};
+        BOOST_REQUIRE(k.Derive(k, 0));
+        BOOST_REQUIRE(k.Derive(k, 4));
+        const std::string fixed{HexStr(XOnlyPubKey{k.pubkey})};
+        FlatSigningProvider keys2;
+        auto desc2 = MrParse("mr(hybrid_multi(1," + pair(xpub + "/0/*", pq44) + "," + pair(fixed, pq44b) + "))", keys2);
+        for (int i = 3; i <= 5; ++i) {
+            FlatSigningProvider o;
+            std::vector<CScript> s;
+            desc2->Expand(i, keys2, s, o);
+            BOOST_CHECK_EQUAL(s.size(), i == 4 ? 0U : 1U);
+        }
+    }
+
+    // R9: ML-DSA paths in the 9360h branch, EC paths outside it, never the same (root, path).
+    CheckSingleUnparsable("mr(hybrid(" + MR_EC + ",mldsa44(" + MR_XPRV + "/1h/0h)))", "mldsa key derivation path must start with 9360h");
+    CheckSingleUnparsable("mr(hybrid(" + MR_EC + ",mldsa44([deadbeef/1h]" + MR_XPRV + "/9360h)))", "mldsa key derivation path must start with 9360h");
+    {
+        FlatSigningProvider keys;
+        auto desc = MrParse("mr(hybrid(" + MR_EC + ",mldsa44([deadbeef/9360h/1h]" + MR_XPRV + "/0h)))", keys);
+        BOOST_CHECK(desc->ToString().find("mldsa44([deadbeef/9360h/1h/0h]") != std::string::npos);
+    }
+    CheckSingleUnparsable("mr(hybrid(" + MR_XPRV + "/9360h/0/*,mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
+    CheckSingleUnparsable("mr(hybrid([deadbeef/9360h]" + MR_EC + ",mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
+    CheckSingleUnparsable("mr({hybrid([deadbeef/0/5]" + MR_EC + ",mldsa44(" + pq44 + ")),hybrid(" + ec2 + ",mldsa44([deadbeef/0/5]" + pq44b + "))})", "ec and mldsa keys must not share a derivation path");
+    CheckSingleUnparsable("mr(hybrid(" + xpub + "/0/*,mldsa44([" + fp + "/0/7]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
+    {
+        // Different branch or hardening: fine.
+        FlatSigningProvider keys;
+        MrParse("mr(hybrid(" + xpub + "/0/*,mldsa44([" + fp + "/0/7h]" + pq44 + ")))", keys);
+        MrParse("mr(hybrid(" + xpub + "/0/*,mldsa44([" + fp + "/1/7]" + pq44 + ")))", keys);
+        MrParse("mr(hybrid(" + xpub + "/9360/0/*,mldsa44(" + pq44 + ")))", keys); // unhardened 9360 is not the ML-DSA branch
+    }
+
+    // Leading zeros.
+    CheckSingleUnparsable("mr(delayed(0144,hybrid(" + MR_EC + ",mldsa44(" + pq44 + "))))", "leading zeros not allowed");
+    CheckSingleUnparsable("mr(hybrid_multi(01," + pair(MR_EC, pq44) + "))", "leading zeros not allowed");
+
+    // The derived ML-DSA key is cached across indices.
+    FlatSigningProvider keys, o1, o2;
+    auto desc = MrParse("mr(hybrid(" + MR_XPRV + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", keys);
+    desc->ExpandPrivate(0, keys, o1);
+    desc->ExpandPrivate(1, keys, o2);
+    BOOST_REQUIRE_EQUAL(o1.mldsa_keys.size(), 1U);
+    BOOST_CHECK(o1.mldsa_keys.begin()->second == o2.mldsa_keys.begin()->second);
+    // ...but only handed out when the xprv is in the provider.
+    FlatSigningProvider o3;
+    desc->ExpandPrivate(0, FlatSigningProvider{}, o3);
+    BOOST_CHECK(o3.mldsa_keys.empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

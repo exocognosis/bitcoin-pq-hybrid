@@ -40,6 +40,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -1844,6 +1845,12 @@ class MLDSAPubkeyProvider
     KeyPath m_path;                        //!< Derived keys only: the all-hardened path below m_root
     std::optional<KeyOriginInfo> m_root_origin; //!< Derived keys only: the origin written before the xprv
     bool m_apostrophe{false};
+    //! Derived key pair, cached after the first derivation (shared by copies, which describe the same key).
+    struct KeyCache {
+        std::mutex mutex;
+        std::shared_ptr<const CMLDSAKey> key;
+    };
+    std::shared_ptr<KeyCache> m_cache{std::make_shared<KeyCache>()};
 
     std::string Name() const { return m_ps == mldsa::ParamSet::MLDSA44 ? "mldsa44" : "mldsa87"; }
     static std::string OriginString(const KeyOriginInfo& info, bool apostrophe)
@@ -1867,7 +1874,9 @@ public:
     MLDSAPubkeyProvider(mldsa::ParamSet ps, std::vector<unsigned char> pk, KeyOriginInfo origin, const CExtPubKey& root, KeyPath path, std::optional<KeyOriginInfo> root_origin, bool apostrophe)
         : m_ps(ps), m_pk(std::move(pk)), m_origin(std::move(origin)), m_root(root), m_path(std::move(path)), m_root_origin(std::move(root_origin)), m_apostrophe(apostrophe) {}
 
+    mldsa::ParamSet GetParamSet() const { return m_ps; }
     const std::vector<unsigned char>& GetPubKey() const { return m_pk; }
+    const std::optional<KeyOriginInfo>& GetOrigin() const { return m_origin; }
 
     std::string ToString(PubkeyProvider::StringType type) const
     {
@@ -1894,17 +1903,20 @@ public:
         return true;
     }
 
-    //! Derive the ML-DSA key pair if the xprv is in arg; nullptr otherwise.
+    //! Derive the ML-DSA key pair if the xprv is in arg; nullptr otherwise. Derived once, then cached.
     std::shared_ptr<const CMLDSAKey> GetPrivKey(const SigningProvider& arg) const
     {
         CExtKey xprv;
         if (!GetRootKey(arg, xprv)) return nullptr;
+        std::lock_guard<std::mutex> lock{m_cache->mutex};
+        if (m_cache->key) return m_cache->key;
         for (uint32_t step : m_path) {
             if (!xprv.Derive(xprv, step)) return nullptr;
         }
         auto key = CMLDSAKey::FromBIP32(xprv.key, m_ps);
         if (!key || key->GetPubKey() != m_pk) return nullptr;
-        return std::make_shared<const CMLDSAKey>(std::move(*key));
+        m_cache->key = std::make_shared<const CMLDSAKey>(std::move(*key));
+        return m_cache->key;
     }
 
     bool HavePrivateKeys(const SigningProvider& arg) const
@@ -1936,6 +1948,8 @@ protected:
         tmpl.k = m_k;
         tmpl.csv_delay = m_delay;
         for (const auto& key : keys) tmpl.ec_keys.emplace_back(key);
+        // Ranged EC keys may collide at some index; such an index has no output.
+        if (std::set<XOnlyPubKey>(tmpl.ec_keys.begin(), tmpl.ec_keys.end()).size() != tmpl.ec_keys.size()) return Vector(CScript{});
         for (const auto& pq : m_pq) {
             tmpl.pq_keys.push_back(pq.GetPubKey());
             pq.FillOrigin(out);
@@ -1964,6 +1978,35 @@ public:
     }
 
     bool IsSingleType() const final { return true; }
+
+    const std::vector<std::unique_ptr<PubkeyProvider>>& GetECKeys() const { return m_pubkey_args; }
+    const std::vector<MLDSAPubkeyProvider>& GetPQKeys() const { return m_pq; }
+
+    /** Witness bytes of the largest satisfaction of this leaf (each item with its compact-size prefix, no stack
+     *  count), without the control block: the k pairs with the largest signatures sign (64-byte Schnorr, ML-DSA
+     *  signature without hashtype byte: SIGHASH_DEFAULT only), the other n-k pairs are empty slots, then the script. */
+    std::optional<int64_t> MaxSatSizeWithoutControl() const
+    {
+        HybridTemplate tmpl;
+        tmpl.shape = m_shape;
+        tmpl.k = m_k;
+        tmpl.csv_delay = m_delay;
+        std::vector<int64_t> pairs;
+        for (const auto& pq : m_pq) {
+            tmpl.ec_keys.push_back(XOnlyPubKey::NUMS_H); // the script size does not depend on the EC key values
+            tmpl.pq_keys.push_back(pq.GetPubKey());
+            const int64_t sig{static_cast<int64_t>(mldsa::SigSize(pq.GetParamSet()))};
+            pairs.push_back(1 + 64 + GetSizeOfCompactSize(sig) + sig);
+        }
+        const auto script{BuildHybridLeaf(tmpl)};
+        if (!script) return {};
+        std::sort(pairs.begin(), pairs.end(), std::greater<>{});
+        int64_t size{0};
+        for (size_t i = 0; i < pairs.size(); ++i) size += i < static_cast<size_t>(m_k) ? pairs[i] : 1 + 1;
+        return size + GetSizeOfCompactSize(script->size()) + script->size();
+    }
+    //! Witness stack items: n EC slots, n PQ slots, the script and the control block.
+    int64_t SatisfactionElems() const { return 2 * static_cast<int64_t>(m_pq.size()) + 2; }
 
     bool HavePrivateKeys(const SigningProvider& arg) const override
     {
@@ -2102,6 +2145,32 @@ public:
     }
     bool IsSingleType() const final { return true; }
     std::optional<int64_t> ScriptSize() const override { return 1 + 1 + 32; }
+
+    /** Largest witness over the hybrid leaves (the sibling is never spent). Signature sizes are fixed, so the value
+     *  is the same with and without use_max_sig. Note: GetOutputType() is unset, so the wallet's IsSegwit() treats
+     *  mr() as non-segwit and its input size estimate counts a few extra bytes (a slight overestimate). */
+    std::optional<int64_t> MaxSatSize(bool) const override
+    {
+        int64_t max{0};
+        for (size_t pos = 0; pos < m_subdescriptor_args.size(); ++pos) {
+            // mr() leaves are always HybridLeafDescriptor (ParseMR and InferMR build nothing else).
+            const auto leaf{static_cast<const HybridLeafDescriptor&>(*m_subdescriptor_args[pos]).MaxSatSizeWithoutControl()};
+            if (!leaf) return {};
+            const int64_t depth{m_depths.size() == 1 ? 1 : m_depths[pos]};
+            const int64_t control{1 + 32 * depth};
+            max = std::max(max, *leaf + GetSizeOfCompactSize(control) + control);
+        }
+        return max;
+    }
+    std::optional<int64_t> MaxSatisfactionWeight(bool use_max_sig) const override { return MaxSatSize(use_max_sig); }
+    std::optional<int64_t> MaxSatisfactionElems() const override
+    {
+        int64_t max{0};
+        for (const auto& leaf : m_subdescriptor_args) {
+            max = std::max(max, static_cast<const HybridLeafDescriptor&>(*leaf).SatisfactionElems());
+        }
+        return max;
+    }
 
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
@@ -2747,6 +2816,10 @@ std::optional<MLDSAPubkeyProvider> ParseMLDSAKey(std::span<const char> sp, mldsa
         std::copy_n(id.begin(), full.fingerprint.size(), full.fingerprint.begin());
     }
     full.path.insert(full.path.end(), path.begin(), path.end());
+    if (full.path.at(0) != (MLDSA_BIP32_PURPOSE | 0x80000000U)) {
+        error = "mldsa key derivation path must start with 9360h";
+        return std::nullopt;
+    }
     out.keys.emplace(root.pubkey.GetID(), extkey.key);
     return MLDSAPubkeyProvider{ps, key->GetPubKey(), std::move(full), root, path, std::move(origin), apostrophe};
 }
@@ -2760,6 +2833,10 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseHybridLeaf(uint32_t& key_exp_i
     std::optional<uint32_t> delay;
     if (Func("delayed", expr)) {
         const auto n_sp{Expr(expr)};
+        if (n_sp.size() > 1 && n_sp[0] == '0') {
+            error = "leading zeros not allowed";
+            return {};
+        }
         const auto n{ToIntegral<uint32_t>(std::string_view{n_sp.begin(), n_sp.end()})};
         if (!n || !IsSafeHybridCsvDelay(*n)) {
             error = "unsafe csv delay";
@@ -2825,6 +2902,10 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseHybridLeaf(uint32_t& key_exp_i
     } else if (Func("hybrid_multi", expr)) {
         shape = HybridShape::MULTI;
         const auto k_sp{Expr(expr)};
+        if (k_sp.size() > 1 && k_sp[0] == '0') {
+            error = "leading zeros not allowed";
+            return {};
+        }
         const auto k_parsed{ToIntegral<int>(std::string_view{k_sp.begin(), k_sp.end()})};
         while (expr.size()) {
             if (!Const(",", expr)) {
@@ -2877,6 +2958,29 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseHybridLeaf(uint32_t& key_exp_i
             return {};
         }
     }
+    // Key pairs of hybrid_multi must be unique: PQ keys always, EC keys when not ranged (ranged EC keys are
+    // checked per index at expansion).
+    if (shape == HybridShape::MULTI) {
+        std::set<std::vector<unsigned char>> pq_seen;
+        for (const auto& key : pq) {
+            if (!pq_seen.insert(key.GetPubKey()).second) {
+                error = "hybrid_multi keys must be unique";
+                return {};
+            }
+        }
+        for (size_t i = 0; i < paths; ++i) {
+            std::set<XOnlyPubKey> ec_seen;
+            for (const auto& keys : ec) {
+                if (keys.at(i)->IsRange()) continue;
+                FlatSigningProvider tmp;
+                const auto pub{keys.at(i)->GetPubKey(0, out, tmp)};
+                if (pub && !ec_seen.insert(XOnlyPubKey{*pub}).second) {
+                    error = "hybrid_multi keys must be unique";
+                    return {};
+                }
+            }
+        }
+    }
     std::vector<std::unique_ptr<DescriptorImpl>> ret;
     for (size_t i = 0; i < paths; ++i) {
         std::vector<std::unique_ptr<PubkeyProvider>> providers;
@@ -2896,6 +3000,55 @@ bool IsHybridLeafExpr(std::span<const char> expr)
     if (Func("hybrid", e)) return true;
     e = expr;
     return Func("hybrid_multi", e);
+}
+
+/** The origin (fingerprint and full path) of an EC key expression at position 0, if derivable from keys. */
+std::optional<KeyOriginInfo> ECOriginAt0(const PubkeyProvider& key, const SigningProvider& keys)
+{
+    FlatSigningProvider tmp;
+    const auto pub{key.GetPubKey(0, keys, tmp)};
+    if (!pub) return std::nullopt;
+    const auto it{tmp.origins.find(pub->GetID())};
+    if (it == tmp.origins.end()) return std::nullopt;
+    return it->second.second;
+}
+
+/** Keep EC and ML-DSA key derivations apart in mr(): EC paths must not start in the 9360h ML-DSA branch, and no EC
+ *  key may sit at the exact (root, path) of an ML-DSA key (for a ranged EC key: at any index). */
+bool CheckMRKeyPaths(const std::vector<std::vector<std::unique_ptr<DescriptorImpl>>>& leaves, const SigningProvider& keys, std::string& error)
+{
+    std::vector<std::pair<KeyOriginInfo, bool>> ec_origins; //!< origin at index 0, ranged
+    std::vector<KeyOriginInfo> pq_origins;
+    for (const auto& vec : leaves) {
+        for (const auto& desc : vec) {
+            const auto& leaf{static_cast<const HybridLeafDescriptor&>(*desc)};
+            for (const auto& ec : leaf.GetECKeys()) {
+                auto origin{ECOriginAt0(*ec, keys)};
+                if (!origin) continue; // Not derivable here (hardened steps below an xpub): nothing to compare.
+                if (!origin->path.empty() && origin->path[0] == (MLDSA_BIP32_PURPOSE | 0x80000000U)) {
+                    error = "ec keys must not use the 9360h mldsa branch";
+                    return false;
+                }
+                ec_origins.emplace_back(std::move(*origin), ec->IsRange());
+            }
+            for (const auto& pq : leaf.GetPQKeys()) {
+                if (pq.GetOrigin()) pq_origins.push_back(*pq.GetOrigin());
+            }
+        }
+    }
+    for (const auto& [ec, ranged] : ec_origins) {
+        for (const auto& pq : pq_origins) {
+            if (ec.fingerprint != pq.fingerprint || ec.path.size() != pq.path.size()) continue;
+            const bool same{ranged ? (ec.path.empty() || (std::equal(ec.path.begin(), ec.path.end() - 1, pq.path.begin()) &&
+                                                          (ec.path.back() >> 31) == (pq.path.back() >> 31)))
+                                   : ec.path == pq.path};
+            if (same) {
+                error = "ec and mldsa keys must not share a derivation path";
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 /** Parse the argument of mr(TREE). */
@@ -2957,6 +3110,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseMR(uint32_t& key_exp_index, st
         return {};
     }
     assert(TaprootBuilder::ValidDepths(depths));
+    if (!CheckMRKeyPaths(leaves, out, error)) return {};
     for (auto& vec : leaves) {
         if (vec.size() == 1) {
             while (vec.size() < max_providers_len) vec.emplace_back(vec.at(0)->Clone());
