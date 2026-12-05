@@ -156,6 +156,7 @@ target_json_data_sources(test_bitcoin
   data/key_io_invalid.json
   data/key_io_valid.json
   data/mldsa_kat.json
+  data/mldsa_python_vectors.json
   data/script_tests.json
   data/sighash.json
   data/siphash.json

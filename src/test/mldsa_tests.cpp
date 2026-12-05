@@ -4,6 +4,7 @@
 
 #include <crypto/mldsa.h>
 #include <test/data/mldsa_kat.json.h>
+#include <test/data/mldsa_python_vectors.json.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <univalue.h>
@@ -86,6 +87,34 @@ BOOST_AUTO_TEST_CASE(roundtrip)
         BOOST_CHECK(!Verify(wrong, pk, sig, msg));
         // Context is fixed: a signature made under a different context must not verify via Verify().
         BOOST_CHECK(!VerifyWithContext(ps, pk, sig, std::span{msg.begin(), 32}, std::span<const unsigned char>{}));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(mldsa_python_crosscheck)
+{
+    // Vectors from the functional test framework's pure-Python ML-DSA
+    // (contrib/hybrid-vectors/mldsa_python_vectors.py): deterministic keygen from seed and
+    // deterministic signing (rnd = 0^32, ctx = MLDSA_CONTEXT) must match SignForTest byte for byte.
+    UniValue vectors;
+    BOOST_REQUIRE(vectors.read(json_tests::mldsa_python_vectors));
+    const std::pair<const char*, ParamSet> sets[]{{"MLDSA44", ParamSet::MLDSA44}, {"MLDSA87", ParamSet::MLDSA87}};
+    for (const auto& [name, ps] : sets) {
+        const UniValue& vecs{vectors[name]};
+        BOOST_REQUIRE(vecs.isArray());
+        BOOST_CHECK_EQUAL(vecs.size(), 3U);
+        for (size_t i{0}; i < vecs.size(); ++i) {
+            const UniValue& t{vecs[i]};
+            const auto seed{Unhex(t["seed"])};
+            const auto msg_bytes{Unhex(t["msg"])};
+            BOOST_REQUIRE_EQUAL(seed.size(), 32U);
+            BOOST_REQUIRE_EQUAL(msg_bytes.size(), 32U);
+            const uint256 msg{msg_bytes};
+            std::vector<unsigned char> sig, pk;
+            BOOST_REQUIRE(SignForTest(ps, std::span<const unsigned char, 32>{seed.data(), 32}, msg, sig, pk));
+            BOOST_CHECK_MESSAGE(pk == Unhex(t["pk"]), name << " vector " << i << " pk");
+            BOOST_CHECK_MESSAGE(sig == Unhex(t["sig"]), name << " vector " << i << " sig");
+            BOOST_CHECK(Verify(ps, Unhex(t["pk"]), Unhex(t["sig"]), msg));
+        }
     }
 }
 
