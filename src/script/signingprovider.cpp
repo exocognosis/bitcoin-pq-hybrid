@@ -58,6 +58,20 @@ bool HidingSigningProvider::GetTaprootBuilder(const XOnlyPubKey& output_key, Tap
 {
     return m_provider->GetTaprootBuilder(output_key, builder);
 }
+bool HidingSigningProvider::GetP2MRSpendData(const uint256& program, P2MRSpendData& spenddata) const
+{
+    return m_provider->GetP2MRSpendData(program, spenddata);
+}
+bool HidingSigningProvider::GetMLDSAKey(const uint256& pq_pk_hash, std::shared_ptr<const CMLDSAKey>& key) const
+{
+    if (m_hide_secret) return false;
+    return m_provider->GetMLDSAKey(pq_pk_hash, key);
+}
+bool HidingSigningProvider::GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq_pk, KeyOriginInfo& info) const
+{
+    if (m_hide_origin) return false;
+    return m_provider->GetMLDSAKeyOrigin(pq_pk, info);
+}
 std::vector<CPubKey> HidingSigningProvider::GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const
 {
     if (m_hide_origin) return {};
@@ -113,6 +127,19 @@ bool FlatSigningProvider::GetTaprootBuilder(const XOnlyPubKey& output_key, Tapro
     return LookupHelper(tr_trees, output_key, builder);
 }
 
+bool FlatSigningProvider::GetP2MRSpendData(const uint256& program, P2MRSpendData& spenddata) const
+{
+    return LookupHelper(p2mr_spends, program, spenddata);
+}
+bool FlatSigningProvider::GetMLDSAKey(const uint256& pq_pk_hash, std::shared_ptr<const CMLDSAKey>& key) const
+{
+    return LookupHelper(mldsa_keys, pq_pk_hash, key);
+}
+bool FlatSigningProvider::GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq_pk, KeyOriginInfo& info) const
+{
+    return LookupHelper(mldsa_origins, pq_pk, info);
+}
+
 std::vector<CPubKey> FlatSigningProvider::GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const
 {
     std::vector<CPubKey> participant_pubkeys;
@@ -155,6 +182,9 @@ FlatSigningProvider& FlatSigningProvider::Merge(FlatSigningProvider&& b)
     origins.merge(b.origins);
     tr_trees.merge(b.tr_trees);
     aggregate_pubkeys.merge(b.aggregate_pubkeys);
+    p2mr_spends.merge(b.p2mr_spends);
+    mldsa_keys.merge(b.mldsa_keys);
+    mldsa_origins.merge(b.mldsa_origins);
     // We shouldn't be merging 2 different sessions, just overwrite with b's sessions.
     if (!musig2_secnonces) musig2_secnonces = b.musig2_secnonces;
     return *this;
@@ -351,6 +381,30 @@ bool MultiSigningProvider::GetTaprootBuilder(const XOnlyPubKey& output_key, Tapr
 {
     for (const auto& provider: m_providers) {
         if (provider->GetTaprootBuilder(output_key, builder)) return true;
+    }
+    return false;
+}
+
+bool MultiSigningProvider::GetP2MRSpendData(const uint256& program, P2MRSpendData& spenddata) const
+{
+    for (const auto& provider: m_providers) {
+        if (provider->GetP2MRSpendData(program, spenddata)) return true;
+    }
+    return false;
+}
+
+bool MultiSigningProvider::GetMLDSAKey(const uint256& pq_pk_hash, std::shared_ptr<const CMLDSAKey>& key) const
+{
+    for (const auto& provider: m_providers) {
+        if (provider->GetMLDSAKey(pq_pk_hash, key)) return true;
+    }
+    return false;
+}
+
+bool MultiSigningProvider::GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq_pk, KeyOriginInfo& info) const
+{
+    for (const auto& provider: m_providers) {
+        if (provider->GetMLDSAKeyOrigin(pq_pk, info)) return true;
     }
     return false;
 }

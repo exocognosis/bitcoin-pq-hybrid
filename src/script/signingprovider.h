@@ -9,6 +9,7 @@
 #include <addresstype.h>
 #include <attributes.h>
 #include <key.h>
+#include <key_mldsa.h>
 #include <pubkey.h>
 #include <script/keyorigin.h>
 #include <script/script.h>
@@ -54,6 +55,15 @@ struct TaprootSpendData
     std::map<std::pair<std::vector<unsigned char>, int>, std::set<std::vector<unsigned char>, ShortestVectorFirstComparator>> scripts;
     /** Merge other TaprootSpendData (for the same scriptPubKey) into this. */
     void Merge(TaprootSpendData other);
+};
+
+/** Spend data for a P2MR output (BIP-360): no internal key, only the script tree. */
+struct P2MRSpendData
+{
+    /** The Merkle root of the script tree (equals the witness program). */
+    uint256 merkle_root;
+    /** Map from (script, leaf_version) to (sets of) control blocks, cheapest first. */
+    std::map<std::pair<std::vector<unsigned char>, int>, std::set<std::vector<unsigned char>, ShortestVectorFirstComparator>> scripts;
 };
 
 /** Utility class to construct Taproot outputs from internal key and script tree. */
@@ -176,6 +186,10 @@ public:
     virtual bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const { return false; }
     virtual bool GetTaprootSpendData(const XOnlyPubKey& output_key, TaprootSpendData& spenddata) const { return false; }
     virtual bool GetTaprootBuilder(const XOnlyPubKey& output_key, TaprootBuilder& builder) const { return false; }
+    virtual bool GetP2MRSpendData(const uint256& program, P2MRSpendData& spenddata) const { return false; }
+    /** pq_pk_hash is SHA256 of the ML-DSA public key. */
+    virtual bool GetMLDSAKey(const uint256& pq_pk_hash, std::shared_ptr<const CMLDSAKey>& key) const { return false; }
+    virtual bool GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq_pk, KeyOriginInfo& info) const { return false; }
     virtual std::vector<CPubKey> GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const { return {}; }
     virtual std::map<CPubKey, std::vector<CPubKey>> GetAllMuSig2ParticipantPubkeys() const {return {}; }
     virtual void SetMuSig2SecNonce(const uint256& id, MuSig2SecNonce&& nonce) const {}
@@ -224,6 +238,9 @@ public:
     bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const override;
     bool GetTaprootSpendData(const XOnlyPubKey& output_key, TaprootSpendData& spenddata) const override;
     bool GetTaprootBuilder(const XOnlyPubKey& output_key, TaprootBuilder& builder) const override;
+    bool GetP2MRSpendData(const uint256& program, P2MRSpendData& spenddata) const override;
+    bool GetMLDSAKey(const uint256& pq_pk_hash, std::shared_ptr<const CMLDSAKey>& key) const override;
+    bool GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq_pk, KeyOriginInfo& info) const override;
     std::vector<CPubKey> GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const override;
     std::map<CPubKey, std::vector<CPubKey>> GetAllMuSig2ParticipantPubkeys() const override;
     void SetMuSig2SecNonce(const uint256& id, MuSig2SecNonce&& nonce) const override;
@@ -239,6 +256,9 @@ struct FlatSigningProvider final : public SigningProvider
     std::map<CKeyID, CKey> keys;
     std::map<XOnlyPubKey, TaprootBuilder> tr_trees; /** Map from output key to Taproot tree (which can then make the TaprootSpendData */
     std::map<CPubKey, std::vector<CPubKey>> aggregate_pubkeys; /** MuSig2 aggregate pubkeys */
+    std::map<uint256, P2MRSpendData> p2mr_spends; /** Map from P2MR witness program (merkle root) to spend data */
+    std::map<uint256, std::shared_ptr<const CMLDSAKey>> mldsa_keys; /** Map from SHA256(pq_pk) to ML-DSA key (shared: CMLDSAKey is move-only) */
+    std::map<std::vector<unsigned char>, KeyOriginInfo> mldsa_origins; /** Map from pq_pk to its key origin */
     std::map<uint256, MuSig2SecNonce>* musig2_secnonces{nullptr};
 
     bool GetCScript(const CScriptID& scriptid, CScript& script) const override;
@@ -248,6 +268,9 @@ struct FlatSigningProvider final : public SigningProvider
     bool GetKey(const CKeyID& keyid, CKey& key) const override;
     bool GetTaprootSpendData(const XOnlyPubKey& output_key, TaprootSpendData& spenddata) const override;
     bool GetTaprootBuilder(const XOnlyPubKey& output_key, TaprootBuilder& builder) const override;
+    bool GetP2MRSpendData(const uint256& program, P2MRSpendData& spenddata) const override;
+    bool GetMLDSAKey(const uint256& pq_pk_hash, std::shared_ptr<const CMLDSAKey>& key) const override;
+    bool GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq_pk, KeyOriginInfo& info) const override;
     std::vector<CPubKey> GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const override;
     std::map<CPubKey, std::vector<CPubKey>> GetAllMuSig2ParticipantPubkeys() const override;
     void SetMuSig2SecNonce(const uint256& id, MuSig2SecNonce&& nonce) const override;
@@ -346,6 +369,9 @@ public:
     bool GetKey(const CKeyID& keyid, CKey& key) const override;
     bool GetTaprootSpendData(const XOnlyPubKey& output_key, TaprootSpendData& spenddata) const override;
     bool GetTaprootBuilder(const XOnlyPubKey& output_key, TaprootBuilder& builder) const override;
+    bool GetP2MRSpendData(const uint256& program, P2MRSpendData& spenddata) const override;
+    bool GetMLDSAKey(const uint256& pq_pk_hash, std::shared_ptr<const CMLDSAKey>& key) const override;
+    bool GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq_pk, KeyOriginInfo& info) const override;
 };
 
 #endif // BITCOIN_SCRIPT_SIGNINGPROVIDER_H

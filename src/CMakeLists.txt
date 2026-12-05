@@ -140,6 +140,7 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   rpc/util.cpp
   scheduler.cpp
   script/descriptor.cpp
+  script/hybrid_template.cpp
   script/miniscript.cpp
   script/parsing.cpp
   script/sign.cpp

@@ -100,6 +100,7 @@ add_executable(test_bitcoin
   script_segwit_tests.cpp
   script_p2mr_tests.cpp
   script_hybrid_tests.cpp
+  hybrid_template_tests.cpp
   policy_hybrid_tests.cpp
   mldsa_tests.cpp
   script_standard_tests.cpp
@@ -154,6 +155,7 @@ target_json_data_sources(test_bitcoin
   data/bip341_wallet_vectors.json
   data/bip360_vectors.json
   data/hybrid_mldsa_vectors.json
+  data/hybrid_template_vectors.json
   data/blockfilters.json
   data/key_io_invalid.json
   data/key_io_valid.json
