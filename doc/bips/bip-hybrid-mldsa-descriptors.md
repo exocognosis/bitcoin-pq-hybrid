@@ -50,7 +50,7 @@ EC     := a BIP 380 key expression (x-only in a leaf), may be ranged
 
 ### Key expressions
 
-In the examples below, the EC account key (`tprv` at `86h/1h/0h`) and the ML-DSA master key (`tprv` at the `9360h` root) are two different keys.
+In the examples below, the EC account key (`tprv` at `86h/1h/0h` from master A) and the ML-DSA master key (`tprv` of master B, the `9360h` root) are two different keys: a dedicated ML-DSA master seed, the recommended default.
 
 - **ML-DSA keys** are either a hex public key with optional origin (`[fp/9360h/0h/0h]hex`; HSM-native
   mode, no secret) or a BIP 32 extended private key with an all-hardened path whose full origin starts
@@ -124,9 +124,10 @@ descriptor would publish its xpub and give a quantum attacker the ML-DSA seed (R
 **WARNING (R13): one-seed backup is quantum-safe only if the master xpub (or any ancestor xpub of
 the `9360h` branch) never appears in plaintext** in wallet files, descriptor exports, watch-only
 setups or auditor handoffs. An encrypted wallet file still contains public data and remains
-sensitive. The wallet enforces Rule A (parser) and Rule B (blank wallet). The strongest options are
-HSM-native mode (keys generated inside a PKCS#11 HSM, only public keys in the wallet) or a dedicated
-master seed used only for ML-DSA.
+sensitive. The wallet enforces Rule A (parser) and Rule B (blank wallet). Ranked: HSM-native mode
+(keys generated inside a PKCS#11 HSM, only public keys in the wallet) is strongest; a dedicated
+ML-DSA master seed (separate from the EC master) is the default for institutions; one-seed mode is
+allowed but not recommended.
 
 A single-leaf hybrid tree would be a depth-0 anyone-can-spend output; `mr()` prevents it.
 Unsafe CSV values would make a recovery leaf spendable at once or never. Duplicate keys
@@ -139,10 +140,12 @@ would silently reduce a quorum.
 `hybrid_template_vectors.json`. Examples from `test/functional/wallet_p2mr_hybrid.py` (regtest):
 
 ```
-# T1, account-level EC key, ML-DSA-44 key from the master (path 9360h/0h/0h)
+# T1, dedicated seed: EC account key from master A, ML-DSA-44 key from master B (path 9360h/0h/0h)
+mr(hybrid([fpA/86h/1h/0h]tprvA.../0/0, mldsa44(tprvB.../9360h/0h/0h)))
+# one-seed form (allowed, not recommended): both from one master
 mr(hybrid([fp/86h/1h/0h]tprv.../0/0, mldsa44(tprv.../9360h/0h/0h)))
 # deposit scheme: ranged EC, fixed PQ
-importdescriptors '[{"desc":"mr(hybrid([fp/86h/1h/0h]tprv.../0/*,mldsa44(tprv.../9360h/0h/0h)))#chk","timestamp":"now","range":[0,4]}]'
+importdescriptors '[{"desc":"mr(hybrid([fpA/86h/1h/0h]tprvA.../0/*,mldsa44(tprvB.../9360h/0h/0h)))#chk","timestamp":"now","range":[0,4]}]'
 deriveaddresses "<public descriptor from listdescriptors>" "[0,4]"
 # T2 2-of-3
 mr(hybrid_multi(2,hk(EC1,mldsa44(K1)),hk(EC2,mldsa44(K2)),hk(EC3,mldsa87(K3))))

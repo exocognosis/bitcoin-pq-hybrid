@@ -7,18 +7,19 @@ implementation follow this guide.
 > **WARNING: the one-seed backup is quantum-safe only if the master xpub (or any ancestor xpub of the
 > `9360'` branch) never appears in plaintext anywhere: wallet files, descriptor exports,
 > watch-only setups, auditors.** A quantum attacker who sees that xpub recovers the master private
-> key, and with it every ML-DSA key. The wallet enforces this: Rule A (descriptors: EC keys in `mr()`
-> are account-level and never use the `9360'` branch or the ML-DSA root key) and Rule B (hybrid
-> descriptors only in a wallet that never exposed the root: **use a blank wallet**;
-> `createwalletdescriptor` and `addhdkey` refuse protected roots). Exactly what the wallet refuses to
-> store: a protected ML-DSA root xpub, a master xpub whose fingerprint matches the origin of a stored
-> ML-DSA key (when the origin is given), and any xpub whose key origin (or, for a master xpub, its
-> derivation path) starts at `9360'`, including the `9360'` node itself. An xpub given without origin
-> below that node cannot be placed and is not refused: that, any other ancestor-xpub exposure, and
-> anything outside the wallet (exports, other wallets, auditors) is the operator's responsibility. An encrypted wallet file still
-> contains public data and remains sensitive. Strongest options: **HSM-native mode** (keys generated
-> inside a PKCS#11 HSM, only public keys in the wallet) or a **dedicated master seed used only for
-> ML-DSA**.
+> key, and with it every ML-DSA key. **Default for institutions: a dedicated master seed used only
+> for ML-DSA** (a BIP 32 master separate from the one holding the EC keys), so no EC xpub is an
+> ancestor of an ML-DSA key. Strongest: **HSM-native mode** (keys generated inside a PKCS#11 HSM, only
+> public keys in the wallet). One-seed mode is allowed but not recommended. The wallet enforces Rule A
+> (descriptors: EC keys in `mr()` are account-level and never use the `9360'` branch or the ML-DSA
+> root key) and Rule B (hybrid descriptors only in a wallet that never exposed the root:
+> **use a blank wallet**; `createwalletdescriptor` and `addhdkey` refuse protected roots). Exactly what the
+> wallet refuses to store: a protected ML-DSA root xpub, a master xpub whose fingerprint matches the
+> origin of a stored ML-DSA key (when the origin is given), and any xpub whose key origin (or, for a
+> master xpub, its derivation path) starts at `9360'`, including the `9360'` node itself. An xpub
+> given without origin below that node cannot be placed and is not refused: that, any other
+> ancestor-xpub exposure, and anything outside the wallet (exports, other wallets, auditors) is the
+> operator's responsibility. An encrypted wallet file still contains public data and remains sensitive.
 
 ## Before you start
 
@@ -28,30 +29,50 @@ implementation follow this guide.
   activates in this fork; use regtest or a test network.
 - **No new address type.** Create addresses with `importdescriptors` (non-active, ranged EC key plus
   fixed ML-DSA key), then `deriveaddresses` or `listdescriptors`.
-- In the examples the EC account `tprv` (at `86h/1h/0h`) and the ML-DSA master `tprv` (root of `9360h/...`) are two different keys.
+- In the examples the EC account `tprv` (at `86h/1h/0h`, master A) and the ML-DSA master `tprv` (master B, root of `9360h/...`) are two different keys.
 - Examples use regtest values from `test/functional/wallet_p2mr_hybrid.py`. `tprv...` and `tpub...`
   stand for keys you generate; `fp` is the 8-hex-digit master fingerprint.
 
-## Seed mode (software wallet)
+## Custody modes (ranked)
 
-ML-DSA keys come from the same BIP 32 seed: `ξ = TaggedHash("MLDSA/seed", privkey32 ‖ param_byte)`
+1. **HSM-native: strongest.** ML-DSA keys are generated inside a PKCS#11 HSM; the wallet holds only
+   public keys (see "HSM-native flow"). Backup is the HSM's own mechanism.
+2. **Dedicated ML-DSA master seed: DEFAULT for institutions.** A BIP 32 master used only for ML-DSA
+   keys (`mldsa44`/`mldsa87`, path `9360h/...`), separate from the master that holds the EC (Schnorr)
+   keys. No EC xpub is an ancestor of an ML-DSA key, so exporting EC xpubs (watch-only, auditors) does
+   not endanger the ML-DSA keys. Rules A and B still apply. **Cost: two backups** (EC master and
+   ML-DSA master). **Losing the ML-DSA master backup makes hybrid outputs unspendable.** Keep the
+   ML-DSA master offline, and never export its xpub or any ancestor xpub of `9360'`.
+3. **One seed: allowed, not recommended.** EC and ML-DSA keys come from the same master. Quantum-safe
+   only under the R13 condition: the master xpub and every ancestor xpub of the `9360'` branch never
+   appear in plaintext (see the warning at the top).
+
+ML-DSA derivation (modes 2 and 3): `ξ = TaggedHash("MLDSA/seed", privkey32 ‖ param_byte)`
 (`0x2c` ML-DSA-44, `0x57` ML-DSA-87) at path `9360'/<0'|1'>/<account>'`, every step hardened, never
 ranged, never from an xpub. EC keys must be account-level (`86h/1h/0h`).
+
+Worked example, dedicated seed: the EC account `tprv` comes from master A at `86h/1h/0h`; the ML-DSA
+key comes from master B at `9360h/1h/0h` (ML-DSA-44 would use `9360h/0h/0h`). `fp` is master A's
+fingerprint; the ML-DSA key's origin carries master B's fingerprint.
 
 ```
 bitcoin-cli -named createwallet wallet_name=t1_44 blank=true   # truly blank wallet: Rule B
 bitcoin-cli -rpcwallet=t1_44 importdescriptors '[{"desc":
-  "mr(hybrid([fp/86h/1h/0h]tprv.../0/0,mldsa44(tprv.../9360h/0h/0h)))#checksum",
+  "mr(hybrid([fpA/86h/1h/0h]tprvA.../0/0,mldsa87(tprvB.../9360h/1h/0h)))#checksum",
   "timestamp":"now"}]'
-bitcoin-cli -rpcwallet=t1_44 listdescriptors             # public form: mldsa44([fp/9360h/0h/0h]hex)
+bitcoin-cli -rpcwallet=t1_44 listdescriptors             # public form: mldsa87([fpB/9360h/1h/0h]hex)
 bitcoin-cli deriveaddresses "<public descriptor>"
 ```
+
+One-seed form (mode 3, not recommended): both keys under the same master, e.g.
+`mr(hybrid([fp/86h/1h/0h]tprv.../0/0,mldsa44(tprv.../9360h/0h/0h)))`; here the `tprv` of the ML-DSA key
+is the master itself, so the R13 condition applies to that master.
 
 Rules: a single leaf is never a depth-0 tree: `mr()` adds the `OP_RETURN` sibling itself. Recovery
 delays are safe values only: 1..65535 blocks or 512-second units (bit 31 and ignored bits are
 rejected). `hybrid_multi` allows at most 20 key pairs and rejects duplicate keys.
 
-Backup: the wallet stores `ξ` and the root data in an encrypted seed record.
+Backup (dedicated seed mode: back up both masters): the wallet stores `ξ` and the root data in an encrypted seed record.
 `listdescriptors true` re-renders the `xprv/path` form; if the root data is missing it refuses with
 "use backupwallet". Use `backupwallet` for the wallet file and treat it as sensitive.
 
@@ -61,7 +82,7 @@ One ML-DSA key per account, a fresh EC key per address:
 
 ```
 bitcoin-cli -named createwallet wallet_name=deposit blank=true
-bitcoin-cli -rpcwallet=deposit importdescriptors '[{"desc":"mr(hybrid([fp/86h/1h/0h]tprv.../0/*,mldsa44(tprv.../9360h/0h/0h)))#checksum",
+bitcoin-cli -rpcwallet=deposit importdescriptors '[{"desc":"mr(hybrid([fpA/86h/1h/0h]tprvA.../0/*,mldsa44(tprvB.../9360h/0h/0h)))#checksum",
   "timestamp":"now","range":[0,4]}]'
 deriveaddresses "<public descriptor>" "[0,4]"
 ```

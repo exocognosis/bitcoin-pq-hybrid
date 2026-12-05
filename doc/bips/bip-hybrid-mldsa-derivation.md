@@ -17,13 +17,13 @@ BIP 340 tagged hash, and `ξ` is fed to `ML-DSA.KeyGen_internal`. ML-DSA keys li
 provisional purpose `9360'`, every path step is hardened, and ML-DSA keys are never ranged and
 never derivable from an extended public key.
 
-See the security considerations (R13): the one-seed backup is quantum-safe only if the master xpub never appears in plaintext.
+See the security considerations (R13): the recommended deployment is a dedicated ML-DSA master seed, separate from the EC master; a one-seed backup is quantum-safe only if the master xpub never appears in plaintext.
 
 ## Motivation
 
 The hybrid P2MR leaves of the consensus draft (leaf version `0xc4`) need an ML-DSA public key next
 to each Schnorr key. ML-DSA has no BIP 32 analogue: its keys are not scalars, so there is no
-additive child derivation. Wallets still want a one-seed backup. This draft fixes one deterministic
+additive child derivation. Wallets want a seed-based backup: a dedicated ML-DSA master (recommended) or, if the operator accepts the R13 condition, the same seed as the EC keys. This draft fixes one deterministic
 derivation so that software wallets, MPC/multisig custodians and test tools produce the same key
 from the same seed.
 
@@ -107,8 +107,12 @@ The reference wallet enforces this:
 - Rule B (wallets): a hybrid descriptor is only accepted in a wallet that never exposed the root;
   use a blank wallet. `createwalletdescriptor` and `addhdkey` refuse a protected root.
 
-Strongest options: HSM-native mode (ML-DSA keys generated inside a PKCS#11 HSM, only public keys in
-the wallet) or a dedicated master seed used only for ML-DSA.
+Recommended deployment, ranked: (1) HSM-native mode (ML-DSA keys generated inside a PKCS#11 HSM,
+only public keys in the wallet), strongest; (2) a dedicated ML-DSA master seed, a BIP 32 master used
+only for ML-DSA and separate from the EC master, the default for institutions (cost: two backups;
+losing the ML-DSA master backup makes hybrid outputs unspendable); (3) one-seed mode, allowed but not
+recommended, safe only if the master xpub and every ancestor xpub of the `9360'` branch never appear
+in plaintext.
 
 Other notes: `ξ` and `k` MUST be zeroed after use. The purpose value is provisional, so a future
 renumbering changes every derived key.
