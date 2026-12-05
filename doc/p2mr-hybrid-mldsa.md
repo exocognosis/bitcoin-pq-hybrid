@@ -23,6 +23,7 @@ implementation follow this guide.
   activates in this fork; use regtest or a test network.
 - **No new address type.** Create addresses with `importdescriptors` (non-active, ranged EC key plus
   fixed ML-DSA key), then `deriveaddresses` or `listdescriptors`.
+- In the examples the EC account `tprv` (at `86h/1h/0h`) and the ML-DSA master `tprv` (root of `9360h/...`) are two different keys.
 - Examples use regtest values from `test/functional/wallet_p2mr_hybrid.py`. `tprv...` and `tpub...`
   stand for keys you generate; `fp` is the 8-hex-digit master fingerprint.
 
@@ -33,7 +34,7 @@ ML-DSA keys come from the same BIP 32 seed: `ξ = TaggedHash("MLDSA/seed", privk
 ranged, never from an xpub. EC keys must be account-level (`86h/1h/0h`).
 
 ```
-bitcoin-cli createwallet t1_44                       # blank wallet: see Rule B
+bitcoin-cli -named createwallet wallet_name=t1_44 blank=true   # truly blank wallet: Rule B
 bitcoin-cli -rpcwallet=t1_44 importdescriptors '[{"desc":
   "mr(hybrid([fp/86h/1h/0h]tprv.../0/0,mldsa44(tprv.../9360h/0h/0h)))#checksum",
   "timestamp":"now"}]'
@@ -54,7 +55,8 @@ Backup: the wallet stores `ξ` and the root data in an encrypted seed record.
 One ML-DSA key per account, a fresh EC key per address:
 
 ```
-importdescriptors '[{"desc":"mr(hybrid([fp/86h/1h/0h]tprv.../0/*,mldsa44(tprv.../9360h/0h/0h)))#checksum",
+bitcoin-cli -named createwallet wallet_name=deposit blank=true
+bitcoin-cli -rpcwallet=deposit importdescriptors '[{"desc":"mr(hybrid([fp/86h/1h/0h]tprv.../0/*,mldsa44(tprv.../9360h/0h/0h)))#checksum",
   "timestamp":"now","range":[0,4]}]'
 deriveaddresses "<public descriptor>" "[0,4]"
 ```

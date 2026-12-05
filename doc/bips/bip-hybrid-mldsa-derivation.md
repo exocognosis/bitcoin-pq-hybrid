@@ -17,6 +17,8 @@ BIP 340 tagged hash, and `ξ` is fed to `ML-DSA.KeyGen_internal`. ML-DSA keys li
 provisional purpose `9360'`, every path step is hardened, and ML-DSA keys are never ranged and
 never derivable from an extended public key.
 
+See the security considerations (R13): the one-seed backup is quantum-safe only if the master xpub never appears in plaintext.
+
 ## Motivation
 
 The hybrid P2MR leaves of the consensus draft (leaf version `0xc4`) need an ML-DSA public key next

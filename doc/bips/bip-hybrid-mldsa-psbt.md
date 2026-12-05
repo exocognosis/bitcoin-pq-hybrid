@@ -39,8 +39,8 @@ are rejected as malformed rather than preserved, and unknown subtypes stay opaqu
 |---|---|---|---|---|
 | `0x00` | input | ML-DSA signature | `leaf_hash` (32) ‖ `SHA256(mldsa_pubkey)` (32) | signature, exactly 2,420 (ML-DSA-44) or 4,627 (ML-DSA-87) bytes, no hash-type byte |
 | `0x01` | input | ML-DSA key origin | ML-DSA public key (1,312 or 2,592 bytes) | `param_byte` (`0x2c` for ML-DSA-44, `0x57` for ML-DSA-87) ‖ BIP 174 key origin (4-byte fingerprint ‖ 4-byte little-endian path steps) |
-| `0x02` | input | leaf script | control block (33 + 32m bytes) | script ‖ leaf version byte (`0xc4`) |
-| `0x03` | output | leaf script | control block | script ‖ leaf version byte (same layout as `0x02`) |
+| `0x02` | input | leaf script | control block (1 + 32m bytes, m = 0..128, so at most 1 + 32·128; P2MR has no internal key) | script ‖ leaf version byte (`0xc4`) |
+| `0x03` | output | leaf script | control block (1 + 32m bytes, same as `0x02`) | script ‖ leaf version byte (same value layout as `0x02`) |
 
 Rules for parsers:
 
@@ -60,9 +60,12 @@ Rules for parsers:
 ### Pruning
 
 A leaf script whose control block does not commit to the input's witness program is never
-serialized once the UTXO (`PSBT_IN_WITNESS_UTXO` or `PSBT_IN_NON_WITNESS_UTXO`) is known; they are
-pruned on load and on update. While the UTXO is unknown they are kept (and cannot be checked).
-A parser rejects a non-committing leaf script when the UTXO is known.
+serialized once the UTXO (`PSBT_IN_WITNESS_UTXO` or `PSBT_IN_NON_WITNESS_UTXO`) is known.
+- Decode: if the UTXO is present when the PSBT is decoded, a non-committing leaf script is
+  rejected (the PSBT is malformed).
+- If the UTXO arrives later (merge, signing, or any update), non-committing leaf scripts are
+  pruned, and they are also dropped at serialization.
+- While the UTXO is unknown they are kept, because they cannot be checked.
 
 ### Combine / finalize
 

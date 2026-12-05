@@ -50,6 +50,8 @@ EC     := a BIP 380 key expression (x-only in a leaf), may be ranged
 
 ### Key expressions
 
+In the examples below, the EC account key (`tprv` at `86h/1h/0h`) and the ML-DSA master key (`tprv` at the `9360h` root) are two different keys.
+
 - **ML-DSA keys** are either a hex public key with optional origin (`[fp/9360h/0h/0h]hex`; HSM-native
   mode, no secret) or a BIP 32 extended private key with an all-hardened path whose full origin starts
   with `9360h`. They are never ranged and never come from an xpub: `mldsa keys cannot be ranged`,
@@ -68,10 +70,13 @@ EC     := a BIP 380 key expression (x-only in a leaf), may be ranged
 - A single leaf is never a depth-0 tree (BIP 360 v0.12.0 makes a depth-0 spend anyone-can-spend). `mr()`
   places a single leaf at depth 1 next to the provably unspendable sibling `OP_RETURN` (leaf
   version `0xc0`). Wallets and tools never emit a single-leaf hybrid tree.
-- Other errors: `mr() leaves must be hybrid(), hybrid_multi() or delayed()`, `mr() requires at least
-  one hybrid leaf`, `hybrid_multi supports at most 20 key pairs`, `hybrid_multi key pairs must have
-  k between 1 and n`, `hybrid_multi keys must be unique` (duplicate EC or PQ keys),
-  `delayed() cannot be nested`.
+- Other errors, each quoted exactly:
+  - `mr() leaves must be hybrid(), hybrid_multi() or delayed()`
+  - `mr() requires at least one hybrid leaf`
+  - `hybrid_multi supports at most 20 key pairs`
+  - `hybrid_multi key pairs must have k between 1 and n`
+  - `hybrid_multi keys must be unique` (duplicate EC or PQ keys)
+  - `delayed() cannot be nested`
 - Safe CSV delays only: `N` is `1..65535` blocks, or the BIP 68 time flag (bit 22) plus `1..65535`
   units of 512 seconds. Bit 31 (disable flag) and the ignored bits are rejected: `unsafe csv delay`.
   No leading zeros.
