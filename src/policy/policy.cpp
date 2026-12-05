@@ -231,8 +231,7 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
         if (whichType == TxoutType::NONSTANDARD) {
             state.Invalid(TxValidationResult::TX_INPUTS_NOT_STANDARD, "bad-txns-nonstandard-inputs", strprintf("input %u script unknown", i));
             return state;
-        } else if (whichType == TxoutType::WITNESS_UNKNOWN || whichType == TxoutType::WITNESS_V2_P2MR) {
-            // P2MR spends stay non-standard until relay policy for them exists.
+        } else if (whichType == TxoutType::WITNESS_UNKNOWN) {
             // WITNESS_UNKNOWN failures are typically also caught with a policy
             // flag in the script interpreter, but it can be helpful to catch
             // this type of NONSTANDARD transaction earlier in transaction
@@ -262,6 +261,44 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
 
     return state;
 }
+
+namespace {
+/** Standard sizes of ML-DSA signatures in hybrid leaves: ML-DSA-44 (2420) and ML-DSA-87 (4627), each with an optional hash type byte. */
+bool IsStandardMldsaSigSize(size_t size)
+{
+    return size == 2420 || size == 2421 || size == 4627 || size == 4628;
+}
+/** Standard sizes of ML-DSA public keys pushed by a hybrid leaf: ML-DSA-44 (1312) and ML-DSA-87 (2592). */
+bool IsStandardMldsaPubKeySize(size_t size)
+{
+    return size == 1312 || size == 2592;
+}
+
+/**
+ * Relay standardness of a hybrid tapscript (leaf version 0xc4) leaf that is executed with `witness_items` as its initial
+ * stack (control block, script and annex already removed). Replaces the 80-byte tapscript stack item rule:
+ *  - a witness item over 80 bytes must be the size of an ML-DSA signature;
+ *  - a script push over 80 bytes must be the size of an ML-DSA public key;
+ *  - OP_SUCCESSx other than the two ML-DSA opcodes make the leaf non-standard, as does a script that does not parse.
+ * Hash types and unknown-length ML-DSA public keys are enforced at execution (SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH,
+ * SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE).
+ */
+bool IsHybridLeafStandard(const CScript& leaf, const std::vector<std::vector<unsigned char>>& witness_items)
+{
+    for (const auto& item : witness_items) {
+        if (item.size() > MAX_STANDARD_HYBRID_SMALL_ITEM_SIZE && !IsStandardMldsaSigSize(item.size())) return false;
+    }
+    CScript::const_iterator pc{leaf.begin()};
+    while (pc < leaf.end()) {
+        opcodetype opcode;
+        std::vector<unsigned char> push;
+        if (!leaf.GetOp(pc, opcode, push)) return false;
+        if (push.size() > MAX_STANDARD_HYBRID_SMALL_ITEM_SIZE && !IsStandardMldsaPubKeySize(push.size())) return false;
+        if (IsOpSuccess(opcode) && opcode != OP_CHECKSIG_MLDSA && opcode != OP_CHECKSIGADD_MLDSA) return false;
+    }
+    return true;
+}
+} // namespace
 
 bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 {
@@ -346,6 +383,34 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             } else {
                 // 0 stack elements; this is already invalid by consensus rules
                 return false;
+            }
+        }
+
+        // Check policy limits for P2MR spends (BIP 360), which have no key path:
+        // - No annexes
+        // - Leaf version 0xc0: MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE limit for stack item size
+        // - Leaf version 0xc4 (hybrid tapscript): see IsHybridLeafStandard
+        if (witnessversion == 2 && witnessprogram.size() == WITNESS_V2_P2MR_SIZE && !p2sh) {
+            std::span stack{tx.vin[i].scriptWitness.stack};
+            if (stack.size() >= 2 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) return false;
+            if (stack.size() < 2) return false; // Script path only; this is already invalid by consensus rules
+            const auto& control_block = SpanPopBack(stack);
+            const auto& script = SpanPopBack(stack);
+            if (control_block.empty()) return false;
+            const uint8_t leaf_version{static_cast<uint8_t>(control_block[0] & TAPROOT_LEAF_MASK)};
+            if (leaf_version == TAPROOT_LEAF_TAPSCRIPT) {
+                for (const auto& item : stack) {
+                    if (item.size() > MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) return false;
+                }
+            } else if (leaf_version == LEAF_VERSION_HYBRID) {
+                if (control_block.size() == P2MR_CONTROL_BASE_SIZE) {
+                    // Depth-zero leaves are not executed, so only the witness item sizes are restricted.
+                    for (const auto& item : stack) {
+                        if (item.size() > MAX_STANDARD_HYBRID_SMALL_ITEM_SIZE && !IsStandardMldsaSigSize(item.size())) return false;
+                    }
+                } else if (!IsHybridLeafStandard(CScript(script.begin(), script.end()), std::vector<std::vector<unsigned char>>(stack.begin(), stack.end()))) {
+                    return false;
+                }
             }
         }
     }

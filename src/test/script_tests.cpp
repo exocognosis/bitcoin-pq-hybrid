@@ -101,6 +101,7 @@ static ScriptErrorDesc script_errors[]={
     {SCRIPT_ERR_MLDSA_SIG_HASHTYPE, "MLDSA_SIG_HASHTYPE"},
     {SCRIPT_ERR_MLDSA_SIG, "MLDSA_SIG"},
     {SCRIPT_ERR_MLDSA_PUBKEY_EMPTY, "MLDSA_PUBKEY_EMPTY"},
+    {SCRIPT_ERR_HYBRID_SIGHASH_TYPE, "HYBRID_SIGHASH_TYPE"},
 };
 
 static std::string FormatScriptFlags(script_verify_flags flags)

@@ -135,6 +135,8 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid ML-DSA signature";
         case SCRIPT_ERR_MLDSA_PUBKEY_EMPTY:
             return "Empty ML-DSA public key in hybrid tapscript";
+        case SCRIPT_ERR_HYBRID_SIGHASH_TYPE:
+            return "Signature hash type is not SIGHASH_DEFAULT or SIGHASH_ALL in hybrid tapscript";
         case SCRIPT_ERR_SCRIPTNUM:
             return "Script number overflowed or is non-minimally encoded";
         case SCRIPT_ERR_UNKNOWN_ERROR:

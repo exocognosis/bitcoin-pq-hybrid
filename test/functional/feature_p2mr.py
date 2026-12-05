@@ -7,7 +7,7 @@
 - A P2MR output with a 0xc0 Schnorr leaf can be created and spent after activation.
 - Before activation, witness v2 outputs are anyone-can-spend (consensus).
 - After activation, invalid P2MR spends are rejected from blocks.
-- P2MR spends are not yet standard (relay policy is a later change).
+- P2MR spends are standard (see policy_hybrid_tests for the detailed rules).
 """
 
 from test_framework.blocktools import COINBASE_MATURITY
@@ -93,10 +93,11 @@ class P2MRTest(BitcoinTestFramework):
         bad = self.spend_tx(outpoint, [b"\x00"])
         self.mine(bad)
 
-        self.log.info("Pre-activation: P2MR spends are not relayed")
+        self.log.info("Pre-activation: valid P2MR spends are relayed (policy flags are always on), invalid ones are not")
         outpoint, utxo = self.fund(spk)
         tx = signed_spend(outpoint, utxo)
-        assert_equal(node.testmempoolaccept([tx.serialize().hex()])[0]["reject-reason"], "bad-txns-nonstandard-inputs")
+        assert node.testmempoolaccept([tx.serialize().hex()])[0]["allowed"]
+        assert not node.testmempoolaccept([self.spend_tx(outpoint, [b"\x00"]).serialize().hex()])[0]["allowed"]
 
         # Fund the post-activation outputs now, then activate.
         late_outputs = [self.fund(spk) for _ in range(2)]
@@ -120,9 +121,9 @@ class P2MRTest(BitcoinTestFramework):
         self.mine(signed_spend(op1, u1))
         assert_equal(node.getblockcount(), P2MR_HEIGHT)
 
-        self.log.info("Post-activation: P2MR spends are still not relayed")
+        self.log.info("Post-activation: P2MR spends are relayed")
         tx = signed_spend(op2, u2)
-        assert_equal(node.testmempoolaccept([tx.serialize().hex()])[0]["reject-reason"], "bad-txns-nonstandard-inputs")
+        assert node.testmempoolaccept([tx.serialize().hex()])[0]["allowed"]
         self.mine(tx)
 
         self.log.info("Post-activation: depth-zero trees are anyone-can-spend (BIP 360)")

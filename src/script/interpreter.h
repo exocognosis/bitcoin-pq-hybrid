@@ -153,6 +153,10 @@ enum class script_verify_flag_name : uint8_t {
     // Hybrid Schnorr+ML-DSA leaves in P2MR outputs (consensus gate only; requires SCRIPT_VERIFY_P2MR)
     SCRIPT_VERIFY_MLDSA_HYBRID,
 
+    // Policy only: in hybrid tapscript (leaf version 0xc4), non-empty Schnorr and ML-DSA signatures must use
+    // SIGHASH_DEFAULT (no hash type byte) or SIGHASH_ALL (0x01)
+    SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH,
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER

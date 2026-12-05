@@ -453,6 +453,13 @@ static bool OpcodeTouchesLargeElement(opcodetype opcode, const std::vector<valty
     }
 }
 
+/** Policy (SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH): in hybrid tapscript a signature carrying an explicit hash type byte
+ *  must use SIGHASH_ALL. A sig of sig_size bytes uses SIGHASH_DEFAULT. Does not apply to empty signatures. */
+static bool IsStandardHybridHashType(const valtype& sig, size_t sig_size)
+{
+    return sig.size() != sig_size + 1 || sig.back() == SIGHASH_ALL;
+}
+
 static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
     assert(IsTapscriptSigVersion(sigversion));
@@ -476,6 +483,10 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
     if (pubkey.size() == 0) {
         return set_error(serror, SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
     } else if (pubkey.size() == 32) {
+        if (success && sigversion == SigVersion::HYBRID_TAPSCRIPT && (flags & SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH) &&
+            !IsStandardHybridHashType(sig, 64)) {
+            return set_error(serror, SCRIPT_ERR_HYBRID_SIGHASH_TYPE);
+        }
         if (success && !checker.CheckSchnorrSignature(sig, pubkey, sigversion, execdata, serror)) {
             return false; // serror is set
         }
@@ -526,6 +537,10 @@ static bool EvalChecksigMldsa(const valtype& sig, const valtype& pubkey, ScriptE
     if (pubkey.size() == 0) {
         return set_error(serror, SCRIPT_ERR_MLDSA_PUBKEY_EMPTY);
     } else if (param_set) {
+        if (success && (flags & SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH) &&
+            !IsStandardHybridHashType(sig, mldsa::SigSize(*param_set))) {
+            return set_error(serror, SCRIPT_ERR_HYBRID_SIGHASH_TYPE);
+        }
         if (success && !checker.CheckMLDSASignature(sig, pubkey, sigversion, execdata, serror)) {
             return false; // serror is set
         }
@@ -2283,12 +2298,8 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
         }
         execdata.m_tapleaf_hash_init = true;
-        // Depth-zero trees (m = 0) are anyone-can-spend: succeed without executing the leaf.
-        // They are reserved for a future soft fork, so spending them is discouraged by policy.
+        // Depth-zero trees (m = 0) succeed without executing the leaf. Policy does not discourage spending them.
         if (control.size() == P2MR_CONTROL_BASE_SIZE) {
-            if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
-                return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
-            }
             return set_success(serror);
         }
         if ((control[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
@@ -2513,6 +2524,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(DISCOURAGE_UPGRADABLE_PUBKEYTYPE),
         FLAG_NAME(P2MR),
         FLAG_NAME(MLDSA_HYBRID),
+        FLAG_NAME(HYBRID_STANDARD_SIGHASH),
         FLAG_NAME(DISCOURAGE_OP_SUCCESS),
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
     };

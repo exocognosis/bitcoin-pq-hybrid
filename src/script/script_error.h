@@ -99,6 +99,9 @@ typedef enum ScriptError_t
     SCRIPT_ERR_MLDSA_SIG,
     SCRIPT_ERR_MLDSA_PUBKEY_EMPTY,
 
+    /* Hybrid tapscript relay policy */
+    SCRIPT_ERR_HYBRID_SIGHASH_TYPE,
+
     SCRIPT_ERR_ERROR_COUNT
 } ScriptError;
 
