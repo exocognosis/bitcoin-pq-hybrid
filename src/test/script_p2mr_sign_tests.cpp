@@ -11,6 +11,7 @@
 #include <policy/policy.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
+#include <addresstype.h>
 #include <script/hybrid_template.h>
 #include <script/interpreter.h>
 #include <script/script.h>
@@ -137,9 +138,9 @@ struct SpendTx {
         txdata.Init(mtx, std::vector<CTxOut>{prevout}, /*force=*/true);
     }
 
-    bool Sign(const SigningProvider& p, SignatureData& sd) const
+    bool Sign(const SigningProvider& p, SignatureData& sd, int sighash_type = SIGHASH_DEFAULT) const
     {
-        return ProduceSignature(p, MutableTransactionSignatureCreator(mtx, 0, AMOUNT, &txdata, SignOptions{}), prevout.scriptPubKey, sd);
+        return ProduceSignature(p, MutableTransactionSignatureCreator(mtx, 0, AMOUNT, &txdata, SignOptions{sighash_type}), prevout.scriptPubKey, sd);
     }
 
     bool Verify(const SignatureData& sd) const
@@ -153,10 +154,11 @@ struct SpendTx {
 };
 
 //! Sign and verify; returns the witness stack.
-std::vector<valtype> SignAndVerify(const Tree& t, const FlatSigningProvider& p, uint32_t sequence = CTxIn::SEQUENCE_FINAL)
+std::vector<valtype> SignAndVerify(const Tree& t, const FlatSigningProvider& p, uint32_t sequence = CTxIn::SEQUENCE_FINAL, SignatureData* out = nullptr)
 {
     SpendTx tx{t, sequence};
-    SignatureData sd;
+    SignatureData local;
+    SignatureData& sd{out ? *out : local};
     BOOST_REQUIRE(tx.Sign(p, sd));
     BOOST_CHECK(sd.complete);
     BOOST_CHECK(sd.witness);
@@ -165,20 +167,34 @@ std::vector<valtype> SignAndVerify(const Tree& t, const FlatSigningProvider& p, 
     return sd.scriptWitness.stack;
 }
 
-size_t DummySize(const Tree& t, const FlatSigningProvider& p, const BaseSignatureCreator& creator)
+std::vector<valtype> DummyWitness(const Tree& t, const FlatSigningProvider& p, const BaseSignatureCreator& creator)
 {
     SignatureData sd;
     BOOST_REQUIRE(ProduceSignature(p, creator, t.spk, sd));
-    return GetSerializeSize(sd.scriptWitness.stack);
+    return sd.scriptWitness.stack;
+}
+size_t DummySize(const Tree& t, const FlatSigningProvider& p, const BaseSignatureCreator& creator)
+{
+    return GetSerializeSize(DummyWitness(t, p, creator));
 }
 
-void CheckDummySizes(const Tree& t, const FlatSigningProvider& p, const std::vector<valtype>& real, size_t n_sigs)
+//! The dummy estimate equals the real witness size (SIGHASH_DEFAULT: no hashtype bytes); the maximum estimate is
+//! never below it. For single-leaf trees the maximum is exact too.
+void CheckDummySizes(const Tree& t, const FlatSigningProvider& p, const std::vector<valtype>& real, bool max_exact = true)
 {
     const size_t real_size{GetSerializeSize(real)};
     const size_t d{DummySize(t, p, DUMMY_SIGNATURE_CREATOR)};
     const size_t m{DummySize(t, p, DUMMY_MAXIMUM_SIGNATURE_CREATOR)};
     BOOST_CHECK_EQUAL(d, real_size);
-    BOOST_CHECK(m >= real_size && m <= real_size + n_sigs);
+    BOOST_CHECK_GE(m, real_size);
+    if (max_exact) BOOST_CHECK_EQUAL(m, real_size);
+}
+
+bool HasLeafSigs(const SignatureData& sd, const uint256& leaf_hash)
+{
+    for (const auto& [key, _] : sd.mldsa_script_sigs) if (key.first == leaf_hash) return true;
+    for (const auto& [key, _] : sd.taproot_script_sigs) if (key.second == leaf_hash) return true;
+    return false;
 }
 
 } // namespace
@@ -203,7 +219,7 @@ BOOST_AUTO_TEST_CASE(t1_44_and_87)
         BOOST_CHECK_EQUAL(w[0].size(), mldsa::SigSize(ps));
         BOOST_CHECK_EQUAL(w[1].size(), 64U);
         BOOST_CHECK(w[2] == Bytes(T1(k)));
-        CheckDummySizes(t, p, w, 2);
+        CheckDummySizes(t, p, w);
     }
 }
 
@@ -226,7 +242,7 @@ BOOST_AUTO_TEST_CASE(t2_2of3)
     BOOST_CHECK_EQUAL(w[3].size(), 64U);                      // ec c
     BOOST_CHECK(w[4].empty());                                // ec b
     BOOST_CHECK_EQUAL(w[5].size(), 64U);                      // ec a
-    CheckDummySizes(t, p, w, 4);
+    CheckDummySizes(t, p, w);
 
     // All three key pairs: still exactly k signatures of each kind in the witness.
     AddKeys(p, b);
@@ -240,15 +256,22 @@ BOOST_AUTO_TEST_CASE(t3_primary_and_recovery)
     const CScript primary{T1(prim)}, recovery{T1(rec, DELAY)};
     const Tree t{MakeTree({primary, recovery})};
 
-    // Both keys: the undelayed leaf is preferred even though nSequence would allow the recovery leaf.
+    const uint256 rec_hash{ComputeTapleafHash(LEAF_VERSION_HYBRID, recovery)};
+    // Both keys: the undelayed leaf is preferred even though nSequence would allow the recovery leaf, and once it is
+    // complete the recovery leaf is not signed at all.
     {
         FlatSigningProvider p;
         AddKeys(p, prim);
         AddKeys(p, rec);
         AddTree(p, t);
-        const auto w{SignAndVerify(t, p, DELAY)};
+        SignatureData sd;
+        const auto w{SignAndVerify(t, p, DELAY, &sd)};
         BOOST_CHECK(w.at(2) == Bytes(primary));
-        CheckDummySizes(t, p, w, 2);
+        BOOST_CHECK(!HasLeafSigs(sd, rec_hash));
+        BOOST_CHECK(HasLeafSigs(sd, ComputeTapleafHash(LEAF_VERSION_HYBRID, primary)));
+        // Maximum estimate takes the largest leaf (recovery: ML-DSA-87 plus the CSV prefix).
+        CheckDummySizes(t, p, w, /*max_exact=*/false);
+        BOOST_CHECK(DummyWitness(t, p, DUMMY_MAXIMUM_SIGNATURE_CREATOR).at(2) == Bytes(recovery));
     }
     // Recovery key only: spendable once nSequence satisfies the delay.
     FlatSigningProvider p;
@@ -257,6 +280,9 @@ BOOST_AUTO_TEST_CASE(t3_primary_and_recovery)
     const auto w{SignAndVerify(t, p, DELAY)};
     BOOST_CHECK(w.at(2) == Bytes(recovery));
     BOOST_CHECK_EQUAL(w.at(0).size(), mldsa::MLDSA87_SIG_SIZE);
+    // The dummy estimate follows the keys the wallet holds: the recovery leaf, not the smaller primary one.
+    CheckDummySizes(t, p, w);
+    BOOST_CHECK(DummyWitness(t, p, DUMMY_SIGNATURE_CREATOR).at(2) == Bytes(recovery));
 
     // ... and refused (no signatures made) when nSequence is lower.
     for (const uint32_t seq : {DELAY - 1, CTxIn::SEQUENCE_FINAL}) {
@@ -268,6 +294,74 @@ BOOST_AUTO_TEST_CASE(t3_primary_and_recovery)
         BOOST_CHECK(sd.mldsa_script_sigs.empty());
         BOOST_CHECK(sd.taproot_script_sigs.empty());
     }
+}
+
+BOOST_AUTO_TEST_CASE(dummy_watch_only)
+{
+    const HybridKeyPair prim{1, mldsa::ParamSet::MLDSA44}, rec{2, mldsa::ParamSet::MLDSA87};
+    const CScript primary{T1(prim)}, recovery{T1(rec, DELAY)};
+    const Tree t{MakeTree({primary, recovery})};
+
+    // No private keys and no origins: the largest leaf.
+    FlatSigningProvider p;
+    AddTree(p, t);
+    BOOST_CHECK(DummyWitness(t, p, DUMMY_SIGNATURE_CREATOR).at(2) == Bytes(recovery));
+    BOOST_CHECK(DummyWitness(t, p, DUMMY_MAXIMUM_SIGNATURE_CREATOR).at(2) == Bytes(recovery));
+
+    // Origins (no private keys) for the primary keys only: the primary leaf.
+    KeyOriginInfo info;
+    info.fingerprint[0] = 0xaa;
+    p.origins[prim.ec.GetPubKey().GetID()] = {prim.ec.GetPubKey(), info};
+    p.mldsa_origins[prim.PqPub()] = info;
+    BOOST_CHECK(DummyWitness(t, p, DUMMY_SIGNATURE_CREATOR).at(2) == Bytes(primary));
+    BOOST_CHECK(DummyWitness(t, p, DUMMY_MAXIMUM_SIGNATURE_CREATOR).at(2) == Bytes(recovery));
+
+    // An EC origin alone is not enough to count the leaf as known.
+    FlatSigningProvider q;
+    AddTree(q, t);
+    q.origins[prim.ec.GetPubKey().GetID()] = {prim.ec.GetPubKey(), info};
+    BOOST_CHECK(DummyWitness(t, q, DUMMY_SIGNATURE_CREATOR).at(2) == Bytes(recovery));
+}
+
+BOOST_AUTO_TEST_CASE(non_default_sighash_refused)
+{
+    const HybridKeyPair k{1, mldsa::ParamSet::MLDSA44};
+    const Tree t{MakeTree({T1(k)})};
+    FlatSigningProvider p;
+    AddKeys(p, k);
+    AddTree(p, t);
+    SpendTx tx{t};
+    for (const int ht : std::vector<int>{SIGHASH_ALL, SIGHASH_NONE, SIGHASH_ALL | SIGHASH_ANYONECANPAY}) {
+        SignatureData sd;
+        BOOST_CHECK(!tx.Sign(p, sd, ht));
+        BOOST_CHECK(!sd.complete);
+        BOOST_CHECK(sd.mldsa_script_sigs.empty());
+        BOOST_CHECK(sd.taproot_script_sigs.empty());
+        BOOST_CHECK(sd.scriptWitness.stack.empty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(p2sh_wrapped_refused)
+{
+    const HybridKeyPair k{1, mldsa::ParamSet::MLDSA44};
+    const Tree t{MakeTree({T1(k)})};
+    FlatSigningProvider p;
+    AddKeys(p, k);
+    AddTree(p, t);
+    p.scripts[CScriptID{t.spk}] = t.spk;
+    const CScript p2sh{GetScriptForDestination(ScriptHash{t.spk})};
+    for (const BaseSignatureCreator* c : {&DUMMY_SIGNATURE_CREATOR, &DUMMY_MAXIMUM_SIGNATURE_CREATOR}) {
+        SignatureData sd;
+        BOOST_CHECK(!ProduceSignature(p, *c, p2sh, sd));
+        BOOST_CHECK(sd.mldsa_script_sigs.empty());
+        BOOST_CHECK(sd.taproot_script_sigs.empty());
+    }
+    Tree wrapped{t};
+    wrapped.spk = p2sh;
+    SpendTx tx{wrapped};
+    SignatureData sd;
+    BOOST_CHECK(!tx.Sign(p, sd));
+    BOOST_CHECK(sd.mldsa_script_sigs.empty());
 }
 
 BOOST_AUTO_TEST_CASE(unsafe_delay_not_signed)

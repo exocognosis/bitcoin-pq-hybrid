@@ -123,6 +123,8 @@ bool MutableTransactionSignatureCreator::CreateSchnorrSig(const SigningProvider&
 bool MutableTransactionSignatureCreator::CreateMLDSASig(const SigningProvider& provider, std::vector<unsigned char>& sig, const std::vector<unsigned char>& pq_pk, const uint256& leaf_hash, SigVersion sigversion) const
 {
     assert(sigversion == SigVersion::HYBRID_TAPSCRIPT);
+    // Hybrid leaves are signed with SIGHASH_DEFAULT only (no hashtype byte).
+    if (m_options.sighash_type != SIGHASH_DEFAULT) return false;
 
     uint256 pk_hash;
     CSHA256().Write(pq_pk.data(), pq_pk.size()).Finalize(pk_hash.begin());
@@ -134,7 +136,6 @@ bool MutableTransactionSignatureCreator::CreateMLDSASig(const SigningProvider& p
 
     // Hedged signing (fresh randomness): a signature is made once and then reused via SignatureData.
     if (!key->Sign(*hash, sig)) return false;
-    if (m_options.sighash_type) sig.push_back(m_options.sighash_type);
     return true;
 }
 
@@ -729,11 +730,37 @@ static bool SignHybridLeaf(const SigningProvider& provider, const BaseSignatureC
     return n_ec == k && n_pq == k;
 }
 
-/** Sign a P2MR (BIP 360) output through one of its hybrid (0xc4) leaves. Undelayed leaves are preferred; a delayed
- *  (recovery) leaf is used only if its CSV delay is safe and the input's nSequence satisfies it. Among completable
- *  leaves the smallest witness wins. Other leaf versions (such as the OP_RETURN sibling) are never selected. */
+/** Whether the provider knows (private key or key origin) at least k EC and k PQ keys of a hybrid leaf. */
+static bool KnowsHybridLeafKeys(const SigningProvider& provider, const HybridTemplate& tmpl)
+{
+    size_t n_ec{0}, n_pq{0};
+    for (const XOnlyPubKey& pk : tmpl.ec_keys) {
+        CKey key;
+        KeyOriginInfo info;
+        if (provider.GetKeyByXOnly(pk, key) || provider.GetKeyOriginByXOnly(pk, info)) ++n_ec;
+    }
+    for (const auto& pk : tmpl.pq_keys) {
+        std::shared_ptr<const CMLDSAKey> key;
+        KeyOriginInfo info;
+        if (provider.GetMLDSAKey(MLDSAPubKeyHash(pk), key) || provider.GetMLDSAKeyOrigin(pk, info)) ++n_pq;
+    }
+    const size_t k{static_cast<size_t>(tmpl.k)};
+    return n_ec >= k && n_pq >= k;
+}
+
+/** Sign a P2MR (BIP 360) output through one of its hybrid (0xc4) leaves. Other leaf versions (such as the OP_RETURN
+ *  sibling) are never selected, and a delayed (recovery) leaf is a candidate only if its CSV delay is safe and the
+ *  input's nSequence satisfies it.
+ *  - Real signing: undelayed leaves first; delayed leaves are signed only if no undelayed leaf completes. Within a
+ *    pass the smallest witness wins. Only SIGHASH_DEFAULT is supported.
+ *  - DUMMY_SIGNATURE_CREATOR (size estimation): the same ranking over the leaves whose keys the provider knows
+ *    (private key or origin); if there are none (watch-only without origins), the largest leaf.
+ *  - DUMMY_MAXIMUM_SIGNATURE_CREATOR: always the largest leaf. */
 static bool SignP2MR(const SigningProvider& provider, const BaseSignatureCreator& creator, const uint256& program, SignatureData& sigdata, std::vector<valtype>& result)
 {
+    // Hybrid leaves are signed with SIGHASH_DEFAULT only; refuse before any (hedged) signature is made or cached.
+    if (creator.SigHashType() != SIGHASH_DEFAULT) return false;
+
     if (sigdata.p2mr_spenddata.merkle_root.IsNull()) sigdata.p2mr_spenddata.merkle_root = program;
     if (sigdata.p2mr_spenddata.merkle_root != program) return false;
     P2MRSpendData spenddata;
@@ -741,30 +768,60 @@ static bool SignP2MR(const SigningProvider& provider, const BaseSignatureCreator
         sigdata.p2mr_spenddata.Merge(std::move(spenddata));
     }
 
-    std::optional<std::pair<bool, size_t>> best_key;
-    std::vector<valtype> best;
+    struct Candidate {
+        const valtype* script;
+        const valtype* control_block;
+        HybridTemplate tmpl;
+        uint256 leaf_hash;
+    };
+    std::vector<Candidate> candidates;
     for (const auto& [key, control_blocks] : sigdata.p2mr_spenddata.scripts) {
         const auto& [script_bytes, leaf_ver] = key;
         if (leaf_ver != LEAF_VERSION_HYBRID || control_blocks.empty()) continue;
-        const CScript script(script_bytes.begin(), script_bytes.end());
-        const std::optional<HybridTemplate> tmpl{MatchHybridLeaf(script)};
+        std::optional<HybridTemplate> tmpl{MatchHybridLeaf(CScript(script_bytes.begin(), script_bytes.end()))};
         if (!tmpl) continue;
         if (tmpl->csv_delay) {
             if (!IsSafeHybridCsvDelay(*tmpl->csv_delay)) continue;
             if (!creator.Checker().CheckSequence(CScriptNum{int64_t{*tmpl->csv_delay}})) continue;
         }
-        const uint256 leaf_hash{ComputeTapleafHash(LEAF_VERSION_HYBRID, script_bytes)};
-        std::vector<valtype> stack;
-        if (!SignHybridLeaf(provider, creator, sigdata, *tmpl, leaf_hash, stack)) continue;
-        stack.emplace_back(script_bytes.begin(), script_bytes.end());
-        stack.push_back(*control_blocks.begin()); // shortest control block
-        const std::pair<bool, size_t> rank{tmpl->csv_delay.has_value(), GetSerializeSize(stack)};
-        if (!best_key || rank < *best_key) {
-            best_key = rank;
-            best = std::move(stack);
-        }
+        candidates.push_back({&script_bytes, &*control_blocks.begin(), std::move(*tmpl), ComputeTapleafHash(LEAF_VERSION_HYBRID, script_bytes)});
     }
-    if (!best_key) return false;
+
+    // Sign the given candidates; keep the best by rank (lower is better). Returns whether any completed.
+    std::vector<valtype> best;
+    std::optional<std::pair<bool, int64_t>> best_rank;
+    auto sign_pool = [&](const std::vector<const Candidate*>& pool, bool largest) {
+        for (const Candidate* c : pool) {
+            std::vector<valtype> stack;
+            if (!SignHybridLeaf(provider, creator, sigdata, c->tmpl, c->leaf_hash, stack)) continue;
+            stack.push_back(*c->script);
+            stack.push_back(*c->control_block); // shortest control block
+            const int64_t size{static_cast<int64_t>(GetSerializeSize(stack))};
+            const std::pair<bool, int64_t> rank{largest ? false : c->tmpl.csv_delay.has_value(), largest ? -size : size};
+            if (!best_rank || rank < *best_rank) {
+                best_rank = rank;
+                best = std::move(stack);
+            }
+        }
+        return best_rank.has_value();
+    };
+
+    const bool is_dummy{&creator == &DUMMY_SIGNATURE_CREATOR};
+    const bool is_maximum{&creator == &DUMMY_MAXIMUM_SIGNATURE_CREATOR};
+    if (is_dummy || is_maximum) {
+        std::vector<const Candidate*> known, all;
+        for (const Candidate& c : candidates) {
+            all.push_back(&c);
+            if (KnowsHybridLeafKeys(provider, c.tmpl)) known.push_back(&c);
+        }
+        const bool largest{is_maximum || known.empty()};
+        sign_pool(largest ? all : known, largest);
+    } else {
+        std::vector<const Candidate*> undelayed, delayed;
+        for (const Candidate& c : candidates) (c.tmpl.csv_delay ? delayed : undelayed).push_back(&c);
+        if (!sign_pool(undelayed, /*largest=*/false)) sign_pool(delayed, /*largest=*/false);
+    }
+    if (!best_rank) return false;
     result = std::move(best);
     return true;
 }
@@ -776,7 +833,7 @@ static bool SignP2MR(const SigningProvider& provider, const BaseSignatureCreator
  * Returns false if scriptPubKey could not be completely satisfied.
  */
 static bool SignStep(const SigningProvider& provider, const BaseSignatureCreator& creator, const CScript& scriptPubKey,
-                     std::vector<valtype>& ret, TxoutType& whichTypeRet, SigVersion sigversion, SignatureData& sigdata)
+                     std::vector<valtype>& ret, TxoutType& whichTypeRet, SigVersion sigversion, SignatureData& sigdata, bool p2sh_wrapped = false)
 {
     CScript scriptRet;
     ret.clear();
@@ -791,6 +848,8 @@ static bool SignStep(const SigningProvider& provider, const BaseSignatureCreator
     case TxoutType::WITNESS_UNKNOWN:
         return false;
     case TxoutType::WITNESS_V2_P2MR:
+        // P2MR is only spendable as a bare witness v2 output: not P2SH-wrapped, not as a witness script.
+        if (sigversion != SigVersion::BASE || p2sh_wrapped) return false;
         return SignP2MR(provider, creator, uint256{vSolutions[0]}, sigdata, ret);
     case TxoutType::PUBKEY:
         if (!CreateSig(creator, sigdata, provider, sig, CPubKey(vSolutions[0]), scriptPubKey, sigversion)) return false;
@@ -895,7 +954,7 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
         // and then the serialized subscript:
         subscript = CScript(result[0].begin(), result[0].end());
         sigdata.redeem_script = subscript;
-        solved = solved && SignStep(provider, creator, subscript, result, whichType, SigVersion::BASE, sigdata) && whichType != TxoutType::SCRIPTHASH;
+        solved = solved && SignStep(provider, creator, subscript, result, whichType, SigVersion::BASE, sigdata, /*p2sh_wrapped=*/true) && whichType != TxoutType::SCRIPTHASH;
         P2SH = true;
     }
 
