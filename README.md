@@ -17,14 +17,14 @@ A sufficiently large quantum computer could forge the elliptic-curve signatures 
 
 This repository is an **experimental reference implementation of a draft soft-fork proposal** (short: a research prototype). It builds on [BIP-360](https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki) (Pay-to-Merkle-Root, "P2MR"), a witness-v2 output type that works like Taproot but has no key path, and it adds the follow-on piece BIP-360 leaves open: a post-quantum signature scheme.
 
-**The hybrid AND idea.** A hybrid leaf requires *two* signatures, a classical Schnorr signature *and* an ML-DSA signature (FIPS 204, ML-DSA-44 or ML-DSA-87). Spending needs both. An attacker must break the elliptic curve and the lattice scheme, so the output is at least as safe as either alone. ML-DSA is a NIST-standardized scheme with a conservative security story and fast verification, which suits institutions that want a standardized primitive, HSM support and predictable validation cost.
+**The hybrid AND idea.** A hybrid leaf requires *two* signatures, a classical Schnorr signature *and* an ML-DSA signature (FIPS 204, ML-DSA-44 or ML-DSA-87). Spending needs both. An attacker must break both the elliptic curve and the lattice scheme, so the output is at least as strong as the stronger of the two. ML-DSA is a NIST-standardized scheme with a conservative security story and fast verification, which suits institutions that want a standardized primitive, HSM support and predictable validation cost.
 
 **Relationship to BIP-360.** BIP-360 provides the output type. This work specifies a new script leaf version (`0xc4`) valid only inside P2MR, plus two opcodes and standard templates. The draft specs are in [`doc/bips/`](doc/bips/) and are not submitted anywhere. Codepoints and numbers are placeholders until aligned with upstream (see the roadmap).
 
 ```mermaid
 flowchart LR
     O["P2MR output<br/>(witness v2, commits to a Merkle root)"] --> R{"Merkle root"}
-    R --> L["Hybrid leaf<br/>version 0xc4<br/>pk_schnorr CHECKSIG<br/>pk_mldsa CHECKSIG_MLDSA"]
+    R --> L["Hybrid leaf (version 0xc4)<br/>pk_schnorr CHECKSIGVERIFY<br/>pk_mldsa CHECKSIG_MLDSA"]
     R --> S["Sibling leaf<br/>OP_RETURN"]
     L --> W["Spend witness:<br/>Schnorr signature<br/>AND ML-DSA signature"]
     W --> V["Valid only if BOTH verify"]
@@ -41,7 +41,7 @@ Why the `OP_RETURN` sibling? BIP-360 defines a depth-0 tree as anyone-can-spend.
 | Large-element fence (stack elements up to 4,700 bytes) | ✅ implemented, fuzzed |
 | Templates: T1 single hybrid, T2 k-of-n (up to 20), T3 timelocked recovery | ✅ implemented |
 | `mr()` descriptors, signing, PSBT fields (`p2mr` proprietary type), `bumpfee` | ✅ implemented |
-| Seed-derived ML-DSA keys (path `9360'/...`), activation gate, Rules A, B, R13 | ✅ implemented |
+| Seed-derived ML-DSA keys (path `9360'/...`), encrypted seed storage, activation gate, master-key exposure protection | ✅ implemented |
 | BIP-322 message proofs (`signmessagebip322`) | 🧪 works, no `smp`/`ful`/`pof` prefix yet |
 | Fuzz targets `mldsa_verify`, `hybrid_script_eval` | 🧪 driven over generated corpora, no real libFuzzer run yet |
 | HSM-native flow (external ML-DSA signer, public keys only in wallet) | 🧪 tested with a Python signer |
@@ -72,9 +72,10 @@ build/test/functional/wallet_p2mr_hybrid.py      # descriptors, PSBT, BIP-322, b
 The `mr()` descriptor has no address type yet, so you import a descriptor and derive the address. Keys below are placeholders: `tprvA` is the EC account key from master A at `86h/1h/0h`, `tprvB` is a separate ML-DSA master B (root of `9360h/...`), and `fpA`/`fpB` are their fingerprints. The ML-DSA rules are strict: use a **blank** wallet. The exact working commands, with literal values, are in [`test/functional/wallet_p2mr_hybrid.py`](test/functional/wallet_p2mr_hybrid.py) and the [wallet guide](doc/p2mr-hybrid-mldsa.md).
 
 ```bash
-# Hybrid rules activate by height on regtest (as the functional tests do):
-build/bin/bitcoind -regtest -daemon -testactivationheight=p2mr@500 -testactivationheight=mldsa_hybrid@500
-# mine to height 500 first; before activation the wallet refuses to import or sign (R12)
+# On regtest, P2MR and the hybrid rules are active from block 1 by default.
+# (Before activation the wallet refuses to import or sign hybrid descriptors.)
+build/bin/bitcoind -regtest -daemon
+alias bitcoin-cli=build/bin/bitcoin-cli
 
 bitcoin-cli -regtest -named createwallet wallet_name=t1 blank=true
 bitcoin-cli -regtest -rpcwallet=t1 importdescriptors '[{"desc":
