@@ -82,7 +82,7 @@ class P2MRHybridMempoolTest(BitcoinTestFramework):
         unparseable = custom_tree(CScript(bytes([0x4c])))  # OP_PUSHDATA1 with no length
         upgradable_pk = custom_tree(CScript([ec, OP_CHECKSIGVERIFY, b"\x05" * 40, OP_CHECKSIG_MLDSA]))
         depth0_script = t1_script(ec, pq)
-        depth0 = p2mr_construct([("only", depth0_script, LEAF_VERSION_HYBRID)])
+        depth0 = p2mr_construct([("only", depth0_script, LEAF_VERSION_HYBRID)], allow_depth0=True)
 
         templates = [t1_44, t1_87, t2, t3_primary, t3_recovery, fat_push, op_success, unparseable, upgradable_pk]
         outs = {}

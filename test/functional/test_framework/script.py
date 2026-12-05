@@ -777,6 +777,14 @@ class TestFrameworkScript(unittest.TestCase):
         self.assertEqual(p2mr_control_block(info, "b").hex(), "c1d7485025fceb78b9ed667db36ed8b8dc7b1f0b307ac167fa516fe4352b9f4ef7f154e8e8e17c31d3462d7132589ed29353c6fafdb884c5a6e04ea938834f0d9d")
         self.assertEqual(p2mr_control_block(info, "c").hex(), "c1737ed1fe30bc42b8022d717b44f0d93516617af64a64753b7a06bf16b26cd711f154e8e8e17c31d3462d7132589ed29353c6fafdb884c5a6e04ea938834f0d9d")
 
+    def test_p2mr_construct_depth0(self):
+        leaf = bytes.fromhex("51")
+        self.assertRaises(ValueError, p2mr_construct, [("only", leaf)])
+        self.assertRaises(ValueError, p2mr_construct, [[("only", leaf)]])
+        info = p2mr_construct([("only", leaf)], allow_depth0=True)
+        self.assertEqual(len(p2mr_control_block(info, "only")), 1)
+        p2mr_construct([("a", leaf), ("b", leaf)])
+
     def test_bn2vch(self):
         self.assertEqual(bn2vch(0), bytes([]))
         self.assertEqual(bn2vch(1), bytes([0x01]))
@@ -965,12 +973,19 @@ def taproot_construct(pubkey, scripts=None, treat_internal_as_infinity=False):
 # - merkle_root: the script tree's Merkle root (32 bytes)
 P2MRInfo = namedtuple("P2MRInfo", "scriptPubKey,leaves,merkle_root")
 
-def p2mr_construct(scripts):
+def p2mr_construct(scripts, allow_depth0=False):
     """Construct a BIP 360 P2MR output from a script tree (same item format as taproot_construct).
 
     There is no internal key and no tweak: the witness program is the tree's Merkle root.
+    A single-leaf tree (depth 0) has the leaf hash as its program and is spendable without executing the leaf, so it
+    is refused unless allow_depth0=True.
     """
     assert scripts, "P2MR requires a script tree with at least one leaf"
+    single = scripts
+    while isinstance(single, list) and len(single) == 1:
+        single = single[0]
+    if not isinstance(single, list) and not allow_depth0:
+        raise ValueError("single-leaf P2MR tree (depth 0): pass allow_depth0=True if this is intended")
     ret, h = taproot_tree_helper(scripts)
     leaves = dict((name, TaprootLeafInfo(script, version, merklebranch, leaf)) for name, version, script, merklebranch, leaf in ret)
     return P2MRInfo(CScript([OP_2, h]), leaves, h)

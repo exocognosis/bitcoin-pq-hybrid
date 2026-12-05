@@ -181,7 +181,7 @@ class P2MRHybridTest(BitcoinTestFramework):
         self.log.info("Depth-0 danger: a bare single-leaf hybrid tree is anyone-can-spend by consensus but non-standard")
         key = HybridKey(b"depth0", "44")
         leaf = t1_script(key.ec_pub, key.pq_pk)
-        info = p2mr_construct([("only", leaf, LEAF_VERSION_HYBRID)])
+        info = p2mr_construct([("only", leaf, LEAF_VERSION_HYBRID)], allow_depth0=True)
         (outpoint, utxo), = self.fund(node, self.wallet0, [info.scriptPubKey])
         tx = make_spend(outpoint, utxo, self.wallet0.get_output_script(), FEE)
         set_witness(tx, [bytes(leaf), p2mr_control_block(info, "only")])  # no signatures at all

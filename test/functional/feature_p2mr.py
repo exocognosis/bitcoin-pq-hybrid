@@ -128,7 +128,7 @@ class P2MRTest(BitcoinTestFramework):
         self.mine(tx)
 
         self.log.info("Post-activation: depth-zero trees are anyone-can-spend (BIP 360)")
-        leaf_only = p2mr_construct([("only", CScript([OP_RETURN]))])
+        leaf_only = p2mr_construct([("only", CScript([OP_RETURN]))], allow_depth0=True)
         outpoint, _ = self.fund(leaf_only.scriptPubKey)
         depth0 = self.spend_tx(outpoint, [bytes(CScript([OP_RETURN])), p2mr_control_block(leaf_only, "only")])
         self.log.info("Post-activation: depth-zero spends are valid by consensus but non-standard")

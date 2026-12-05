@@ -219,7 +219,8 @@ enum opcodetype
     // Opcode added by BIP 342 (Tapscript)
     OP_CHECKSIGADD = 0xba,
 
-    // ML-DSA opcodes: executable only in hybrid tapscript (P2MR leaf version 0xc4); OP_SUCCESSx everywhere else
+    // ML-DSA opcodes: executable only in hybrid tapscript (P2MR leaf version 0xc4);
+    // OP_SUCCESSx in tapscript leaves of any other version, BAD_OPCODE in legacy and witness v0 scripts
     OP_CHECKSIG_MLDSA = 0xbf,
     OP_CHECKSIGADD_MLDSA = 0xc0,
 

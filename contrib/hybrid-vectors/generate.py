@@ -248,7 +248,7 @@ class Builder:
                           "DISCOURAGE_UPGRADABLE_PUBKEYTYPE under policy (also non-standard by size policy)",
                           CScript([unknown_pk, OP_CHECKSIG_MLDSA]), [b"\x01"],
                           fail("OK", "DISCOURAGE_UPGRADABLE_PUBKEYTYPE"))
-        bare = p2mr_construct([("t1", t1_script(k0.ec_pub, k0.pq_pk), LEAF_VERSION_HYBRID)])
+        bare = p2mr_construct([("t1", t1_script(k0.ec_pub, k0.pq_pk), LEAF_VERSION_HYBRID)], allow_depth0=True)
         utxo = CTxOut(AMOUNT, bare.scriptPubKey)
         tx = make_spend(outpoint("depth0_bare_leaf"), utxo, OUT_SCRIPT, FEE)
         set_witness(tx, [bytes(bare.leaves["t1"].script), p2mr_control_block(bare, "t1")])
