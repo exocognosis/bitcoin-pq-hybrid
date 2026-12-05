@@ -110,9 +110,7 @@ inline constexpr script_verify_flags MANDATORY_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY
                                                              SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY |
                                                              SCRIPT_VERIFY_CHECKSEQUENCEVERIFY |
                                                              SCRIPT_VERIFY_WITNESS |
-                                                             SCRIPT_VERIFY_TAPROOT |
-                                                             SCRIPT_VERIFY_P2MR |
-                                                             SCRIPT_VERIFY_MLDSA_HYBRID};
+                                                             SCRIPT_VERIFY_TAPROOT};
 
 /**
  * Standard script verification flags that standard transactions will comply
@@ -134,7 +132,9 @@ inline constexpr script_verify_flags STANDARD_SCRIPT_VERIFY_FLAGS{MANDATORY_SCRI
                                                              SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION |
                                                              SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS |
                                                              SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE |
-                                                             SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH};
+                                                             SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH}; // inert unless SCRIPT_VERIFY_MLDSA_HYBRID is also set
+// SCRIPT_VERIFY_P2MR and SCRIPT_VERIFY_MLDSA_HYBRID are deliberately not standard flags: like the pre-activation Taproot
+// policy, the mempool adds them only while the deployment is active at the next block (see MemPoolAccept::PolicyScriptChecks).
 
 /** For convenience, standard but not mandatory verify flags. */
 inline constexpr script_verify_flags STANDARD_NOT_MANDATORY_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS & ~MANDATORY_SCRIPT_VERIFY_FLAGS};

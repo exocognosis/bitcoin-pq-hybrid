@@ -2298,8 +2298,12 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
         }
         execdata.m_tapleaf_hash_init = true;
-        // Depth-zero trees (m = 0) succeed without executing the leaf. Policy does not discourage spending them.
+        // Depth-zero trees (m = 0) are anyone-can-spend (BIP 360): succeed without executing the leaf.
+        // Spending them is discouraged by policy.
         if (control.size() == P2MR_CONTROL_BASE_SIZE) {
+            if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
+                return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+            }
             return set_success(serror);
         }
         if ((control[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {

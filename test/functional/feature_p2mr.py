@@ -93,11 +93,12 @@ class P2MRTest(BitcoinTestFramework):
         bad = self.spend_tx(outpoint, [b"\x00"])
         self.mine(bad)
 
-        self.log.info("Pre-activation: valid P2MR spends are relayed (policy flags are always on), invalid ones are not")
+        self.log.info("Pre-activation: P2MR spends are non-standard upgradable witness programs and are not relayed")
         outpoint, utxo = self.fund(spk)
         tx = signed_spend(outpoint, utxo)
-        assert node.testmempoolaccept([tx.serialize().hex()])[0]["allowed"]
-        assert not node.testmempoolaccept([self.spend_tx(outpoint, [b"\x00"]).serialize().hex()])[0]["allowed"]
+        res = node.testmempoolaccept([tx.serialize().hex()])[0]
+        assert not res["allowed"]
+        assert "Witness version reserved for soft-fork upgrades" in res["reject-reason"], res
 
         # Fund the post-activation outputs now, then activate.
         late_outputs = [self.fund(spk) for _ in range(2)]
@@ -129,7 +130,12 @@ class P2MRTest(BitcoinTestFramework):
         self.log.info("Post-activation: depth-zero trees are anyone-can-spend (BIP 360)")
         leaf_only = p2mr_construct([("only", CScript([OP_RETURN]))])
         outpoint, _ = self.fund(leaf_only.scriptPubKey)
-        self.mine(self.spend_tx(outpoint, [bytes(CScript([OP_RETURN])), p2mr_control_block(leaf_only, "only")]))
+        depth0 = self.spend_tx(outpoint, [bytes(CScript([OP_RETURN])), p2mr_control_block(leaf_only, "only")])
+        self.log.info("Post-activation: depth-zero spends are valid by consensus but non-standard")
+        res = node.testmempoolaccept([depth0.serialize().hex()])[0]
+        assert not res["allowed"]
+        assert "Witness version reserved for soft-fork upgrades" in res["reject-reason"], res
+        self.mine(depth0)
 
 
 if __name__ == '__main__':

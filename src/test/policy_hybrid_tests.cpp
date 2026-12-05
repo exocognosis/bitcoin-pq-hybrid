@@ -14,6 +14,9 @@
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <script/script_error.h>
+#include <script/signingprovider.h>
+#include <script/sign.h>
+#include <addresstype.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
 
@@ -25,6 +28,9 @@
 namespace {
 
 using valtype = std::vector<unsigned char>;
+
+//! What the mempool uses once both deployments are active at the next block.
+const script_verify_flags ACTIVE_STANDARD_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_MLDSA_HYBRID};
 
 //! Arbitrary sibling so that trees have depth 1.
 const uint256 SIBLING{uint256::ONE};
@@ -64,7 +70,7 @@ struct Verdict {
     bool standard() const { return inputs_standard && witness_standard && script_err == SCRIPT_ERR_OK; }
 };
 
-Verdict Check(const Spend& s, script_verify_flags flags = STANDARD_SCRIPT_VERIFY_FLAGS)
+Verdict Check(const Spend& s, script_verify_flags flags = ACTIVE_STANDARD_FLAGS)
 {
     const CTransaction tx{s.tx};
     CCoinsViewCache coins{&CoinsViewEmpty::Get()};
@@ -163,13 +169,25 @@ BOOST_FIXTURE_TEST_SUITE(policy_hybrid_tests, BasicTestingSetup)
 
 BOOST_AUTO_TEST_CASE(standard_flags)
 {
-    BOOST_CHECK((STANDARD_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_P2MR) != 0);
-    BOOST_CHECK((STANDARD_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_MLDSA_HYBRID) != 0);
+    // The deployment flags are added by the mempool only while the deployments are active, so they are in neither set
+    // (an inactive node keeps treating witness v2 spends as non-standard upgradable programs).
+    BOOST_CHECK((STANDARD_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_P2MR) == 0);
+    BOOST_CHECK((STANDARD_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_MLDSA_HYBRID) == 0);
+    BOOST_CHECK((MANDATORY_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_P2MR) == 0);
+    // The sighash rule is policy only (and inert without MLDSA_HYBRID).
     BOOST_CHECK((STANDARD_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH) != 0);
-    // The deployments' own flags are mandatory (so block failures are not reported as policy failures); the sighash rule is policy only.
-    BOOST_CHECK((MANDATORY_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_P2MR) != 0);
-    BOOST_CHECK((MANDATORY_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_MLDSA_HYBRID) != 0);
     BOOST_CHECK((MANDATORY_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH) == 0);
+}
+
+BOOST_AUTO_TEST_CASE(inactive_deployments_nonstandard)
+{
+    // With the deployments inactive the policy flags lack P2MR: a valid P2MR spend is a discouraged upgradable program.
+    const T1 t1{mldsa::ParamSet::MLDSA44};
+    const Spend s{t1.Make()};
+    CHECK_STANDARD(Check(s));
+    BOOST_CHECK_EQUAL(Check(s, STANDARD_SCRIPT_VERIFY_FLAGS).script_err, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+    // P2MR active but hybrid not: the 0xc4 leaf is an unknown leaf version.
+    BOOST_CHECK_EQUAL(Check(s, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR).script_err, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
 }
 
 BOOST_AUTO_TEST_CASE(t1_standard)
@@ -256,7 +274,7 @@ BOOST_AUTO_TEST_CASE(unknown_mldsa_pubkey_length)
     const Spend s{MakeSpend(LEAF_VERSION_HYBRID, script, {Bytes(2420)})};
     BOOST_CHECK(Check(s).witness_standard);
     BOOST_CHECK_EQUAL(Check(s).script_err, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE);
-    BOOST_CHECK_EQUAL(Check(s, STANDARD_SCRIPT_VERIFY_FLAGS & ~SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE).script_err, SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(Check(s, ACTIVE_STANDARD_FLAGS & ~SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE).script_err, SCRIPT_ERR_OK);
     // A witness-supplied pubkey of unknown length (1952 B, not a signature size) is non-standard.
     BOOST_CHECK(!Check(MakeSpend(LEAF_VERSION_HYBRID, CScript() << OP_CHECKSIG_MLDSA, {Bytes(2420), Bytes(1952)})).witness_standard);
 }
@@ -267,10 +285,10 @@ BOOST_AUTO_TEST_CASE(sighash_types)
     // Other hash types are valid by consensus but non-standard.
     for (const uint8_t ht : {uint8_t{SIGHASH_NONE}, uint8_t{SIGHASH_SINGLE}, uint8_t{SIGHASH_ALL | SIGHASH_ANYONECANPAY}, uint8_t{SIGHASH_SINGLE | SIGHASH_ANYONECANPAY}}) {
         const Spend ml{t1.Make(SIGHASH_DEFAULT, ht)};
-        BOOST_CHECK_EQUAL(Check(ml, STANDARD_SCRIPT_VERIFY_FLAGS & ~SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH).script_err, SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(Check(ml, ACTIVE_STANDARD_FLAGS & ~SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH).script_err, SCRIPT_ERR_OK);
         BOOST_CHECK_EQUAL(Check(ml).script_err, SCRIPT_ERR_HYBRID_SIGHASH_TYPE);
         const Spend ec{t1.Make(ht, SIGHASH_DEFAULT)};
-        BOOST_CHECK_EQUAL(Check(ec, STANDARD_SCRIPT_VERIFY_FLAGS & ~SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH).script_err, SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(Check(ec, ACTIVE_STANDARD_FLAGS & ~SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH).script_err, SCRIPT_ERR_OK);
         BOOST_CHECK_EQUAL(Check(ec).script_err, SCRIPT_ERR_HYBRID_SIGHASH_TYPE);
     }
     // The policy flag does not change how a 0xc0 leaf treats Schnorr hash types.
@@ -338,18 +356,78 @@ BOOST_AUTO_TEST_CASE(p2mr_inputs_and_flags)
     BOOST_CHECK(!Check(v3).inputs_standard);
     // A hybrid leaf is not executed as hybrid without the flag: policy always has it.
     const T1 t1{mldsa::ParamSet::MLDSA44};
-    BOOST_CHECK_EQUAL(Check(t1.Make(), STANDARD_SCRIPT_VERIFY_FLAGS & ~SCRIPT_VERIFY_MLDSA_HYBRID).script_err, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
+    BOOST_CHECK_EQUAL(Check(t1.Make(), ACTIVE_STANDARD_FLAGS & ~SCRIPT_VERIFY_MLDSA_HYBRID).script_err, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
 }
 
-BOOST_AUTO_TEST_CASE(depth_zero_standard)
+BOOST_AUTO_TEST_CASE(depth_zero_nonstandard)
 {
-    // Single-leaf (control block of 1 byte) spends are standard, for each leaf version.
+    // Single-leaf (control block of 1 byte) spends are anyone-can-spend by consensus (BIP 360) but discouraged by policy.
     for (const uint8_t leaf_version : {TAPROOT_LEAF_TAPSCRIPT, LEAF_VERSION_HYBRID}) {
-        CHECK_STANDARD(Check(MakeSpend(leaf_version, CScript() << OP_1, {}, SIBLING, /*depth0=*/true)));
+        const Spend s{MakeSpend(leaf_version, CScript() << OP_1, {}, SIBLING, /*depth0=*/true)};
+        BOOST_CHECK_EQUAL(Check(s, ACTIVE_STANDARD_FLAGS & ~SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM).script_err, SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(Check(s).script_err, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+        BOOST_CHECK(!Check(s).standard());
     }
-    // The witness item rules still apply to them.
-    BOOST_CHECK(!Check(MakeSpend(TAPROOT_LEAF_TAPSCRIPT, CScript() << OP_1, {Bytes(81)}, SIBLING, true)).witness_standard);
-    BOOST_CHECK(!Check(MakeSpend(LEAF_VERSION_HYBRID, CScript() << OP_1, {Bytes(100)}, SIBLING, true)).witness_standard);
+    // A hybrid depth-zero spend that would be an invalid script is still consensus-valid, hence also only discouraged.
+    BOOST_CHECK_EQUAL(Check(MakeSpend(LEAF_VERSION_HYBRID, CScript() << OP_RETURN, {}, SIBLING, true)).script_err, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+}
+
+BOOST_AUTO_TEST_CASE(sighash_checksigadd)
+{
+    const CKey ec{GenerateRandomKey()};
+    const MldsaKey pq{mldsa::ParamSet::MLDSA44, 0x31};
+    const CScript ec_script = CScript() << OP_0 << ToByteVector(XOnlyPubKey{ec.GetPubKey()}) << OP_CHECKSIGADD << OP_1 << OP_NUMEQUAL;
+    const CScript pq_script = CScript() << OP_0 << pq.pk << OP_CHECKSIGADD_MLDSA << OP_1 << OP_NUMEQUAL;
+    const script_verify_flags no_sighash_rule{ACTIVE_STANDARD_FLAGS & ~SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH};
+    for (const uint8_t ht : {uint8_t{SIGHASH_DEFAULT}, uint8_t{SIGHASH_ALL}, uint8_t{SIGHASH_NONE}, uint8_t{SIGHASH_SINGLE}, uint8_t{SIGHASH_ALL | SIGHASH_ANYONECANPAY}}) {
+        const bool standard_ht{ht == SIGHASH_DEFAULT || ht == SIGHASH_ALL};
+        for (const bool use_pq : {false, true}) {
+            const CScript& script{use_pq ? pq_script : ec_script};
+            Spend s{MakeSpend(LEAF_VERSION_HYBRID, script, {})};
+            const Signer sg{s, script};
+            s.tx.vin[0].scriptWitness.stack.insert(s.tx.vin[0].scriptWitness.stack.begin(), use_pq ? sg.Pq(pq, ht) : sg.Ec(ec, ht));
+            BOOST_CHECK_EQUAL(Check(s, no_sighash_rule).script_err, SCRIPT_ERR_OK);
+            BOOST_CHECK_EQUAL(Check(s).script_err, standard_ht ? SCRIPT_ERR_OK : SCRIPT_ERR_HYBRID_SIGHASH_TYPE);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sighash_rule_not_in_taproot)
+{
+    // A Schnorr SIGHASH_SINGLE signature in a P2TR tapscript (0xc0) leaf is unaffected by the hybrid sighash rule.
+    const CKey key{GenerateRandomKey()};
+    const CScript script = CScript() << ToByteVector(XOnlyPubKey{key.GetPubKey()}) << OP_CHECKSIG;
+    TaprootBuilder tree;
+    tree.Add(1, std::vector<unsigned char>(script.begin(), script.end()), TAPROOT_LEAF_TAPSCRIPT, true);
+    tree.Add(1, std::vector<unsigned char>{OP_RETURN}, TAPROOT_LEAF_TAPSCRIPT, false);
+    tree.Finalize(XOnlyPubKey{GenerateRandomKey().GetPubKey()});
+    BOOST_REQUIRE(tree.IsComplete());
+    const TaprootSpendData data{tree.GetSpendData()};
+    const auto& controls{data.scripts.at({std::vector<unsigned char>(script.begin(), script.end()), TAPROOT_LEAF_TAPSCRIPT})};
+    CMutableTransaction mtx;
+    mtx.vin.resize(1);
+    mtx.vin[0].prevout = COutPoint{Txid::FromUint256(uint256::ONE), 0};
+    mtx.vout.emplace_back(900, CScript() << OP_TRUE);
+    const CTxOut prevout{1000, GetScriptForDestination(WitnessV1Taproot{tree.GetOutput()})};
+    const CTransaction tx{mtx};
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>{prevout}, /*force=*/true);
+    ScriptExecutionData execdata;
+    execdata.m_annex_init = true;
+    execdata.m_annex_present = false;
+    execdata.m_tapleaf_hash_init = true;
+    execdata.m_tapleaf_hash = ComputeTapleafHash(TAPROOT_LEAF_TAPSCRIPT, script);
+    execdata.m_codeseparator_pos_init = true;
+    execdata.m_codeseparator_pos = 0xFFFFFFFF;
+    uint256 sighash;
+    BOOST_REQUIRE(SignatureHashSchnorr(sighash, execdata, tx, 0, SIGHASH_SINGLE, SigVersion::TAPSCRIPT, txdata, MissingDataBehavior::FAIL, /*key_version=*/0x00));
+    mtx.vin[0].scriptWitness.stack = {SchnorrSign(key, sighash, SIGHASH_SINGLE), valtype(script.begin(), script.end()), *controls.begin()};
+    const CTransaction tx2{mtx};
+    PrecomputedTransactionData txdata2;
+    txdata2.Init(tx2, std::vector<CTxOut>{prevout});
+    const TransactionSignatureChecker checker{&tx2, 0, prevout.nValue, txdata2, MissingDataBehavior::FAIL};
+    ScriptError err;
+    BOOST_CHECK(VerifyScript(tx2.vin[0].scriptSig, prevout.scriptPubKey, &tx2.vin[0].scriptWitness, ACTIVE_STANDARD_FLAGS, checker, &err));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

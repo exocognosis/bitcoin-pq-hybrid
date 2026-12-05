@@ -1133,7 +1133,16 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     const CTransaction& tx = *ws.m_ptx;
     TxValidationState& state = ws.m_state;
 
-    constexpr script_verify_flags scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    // P2MR and hybrid leaves are standard only once their deployments are active for the next block. Before that,
+    // witness v2 programs stay unknown (upgradable) programs and spending them is non-standard.
+    script_verify_flags scriptVerifyFlags{STANDARD_SCRIPT_VERIFY_FLAGS};
+    const CBlockIndex* const tip{m_active_chainstate.m_chain.Tip()};
+    if (DeploymentActiveAfter(tip, m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_P2MR)) {
+        scriptVerifyFlags |= SCRIPT_VERIFY_P2MR;
+        if (DeploymentActiveAfter(tip, m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_MLDSA_HYBRID)) {
+            scriptVerifyFlags |= SCRIPT_VERIFY_MLDSA_HYBRID;
+        }
+    }
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.

@@ -312,8 +312,9 @@ BOOST_AUTO_TEST_CASE(p2mr_edge_cases)
         mtx.vin[0].scriptWitness.stack = {op_return, {static_cast<unsigned char>(leaf_version | 1)}};
         const CTransaction tx{mtx};
         BOOST_CHECK(Verify(tx, 0, {CTxOut{1000, leaf_spk}}, P2MR_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION, err));
-        // Policy does not discourage depth-zero spends (see policy_hybrid_tests).
-        BOOST_CHECK(Verify(tx, 0, {CTxOut{1000, leaf_spk}}, P2MR_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM, err));
+        // Depth zero is reserved for a future soft fork, so policy discourages spending it.
+        BOOST_CHECK(!Verify(tx, 0, {CTxOut{1000, leaf_spk}}, P2MR_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM, err));
+        BOOST_CHECK_EQUAL(err, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
     }
 
     // P2SH-wrapped v2 programs are not P2MR: they stay upgradable witness programs.
