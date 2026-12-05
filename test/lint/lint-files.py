@@ -21,8 +21,10 @@ ALL_SOURCE_FILENAMES_REGEXP = r"^.*\.(cpp|h|py|sh)$"
 ALLOWED_FILENAME_REGEXP = "^[a-zA-Z0-9/_.@][a-zA-Z0-9/_.@-]*$"
 ALLOWED_SOURCE_FILENAME_REGEXP = "^[a-z0-9_./-]+$"
 ALLOWED_SOURCE_FILENAME_EXCEPTION_REGEXP = (
-    "^src/(secp256k1/|minisketch/|test/fuzz/FuzzedDataProvider.h)"
+    "^src/(secp256k1/|minisketch/|mldsa/|test/fuzz/FuzzedDataProvider.h)"
 )
+# Subtrees vendored verbatim from upstream (symlinks, executable scripts): file modes cannot be changed locally.
+PERMISSION_EXCLUDED_SUBTREES = ("src/mldsa/",)
 ALLOWED_PERMISSION_NON_EXECUTABLES = 0o644
 ALLOWED_PERMISSION_EXECUTABLES = 0o755
 ALLOWED_EXECUTABLE_SHEBANG = {
@@ -128,6 +130,8 @@ def check_all_file_permissions(files) -> int:
     """
     failed_tests = 0
     for filename, file_meta in files.items():
+        if filename.startswith(PERMISSION_EXCLUDED_SUBTREES):
+            continue
         if file_meta.permissions == ALLOWED_PERMISSION_EXECUTABLES:
             with open(filename, "rb") as f:
                 shebang = f.readline().rstrip(b"\n")
@@ -177,6 +181,8 @@ def check_shebang_file_permissions(files_meta) -> int:
 
     failed_tests = 0
     for filename in filenames:
+        if filename.startswith(PERMISSION_EXCLUDED_SUBTREES):
+            continue
         file_meta = files_meta[filename]
         if file_meta.permissions != ALLOWED_PERMISSION_EXECUTABLES:
             # These file types are typically expected to be sourced and not executed directly

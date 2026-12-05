@@ -6,21 +6,26 @@
 
 #include <cstring>
 
-extern "C" {
-// Declarations of the two multi-level builds (see crypto/CMakeLists.txt).
-// Prototypes match src/mldsa/mldsa/mldsa_native.h at the vendored tag.
-int mldsa44_verify(const uint8_t* sig, const uint8_t* m, size_t mlen, const uint8_t* ctx, size_t ctxlen, const uint8_t* pk);
-int mldsa87_verify(const uint8_t* sig, const uint8_t* m, size_t mlen, const uint8_t* ctx, size_t ctxlen, const uint8_t* pk);
-int mldsa44_keypair_internal(uint8_t* pk, uint8_t* sk, const uint8_t* seed);
-int mldsa87_keypair_internal(uint8_t* pk, uint8_t* sk, const uint8_t* seed);
-int mldsa44_signature_internal(uint8_t* sig, const uint8_t* m, size_t mlen, const uint8_t* pre, size_t prelen, const uint8_t* rnd, const uint8_t* sk, int externalmu);
-int mldsa87_signature_internal(uint8_t* sig, const uint8_t* m, size_t mlen, const uint8_t* pre, size_t prelen, const uint8_t* rnd, const uint8_t* sk, int externalmu);
-}
+// Declarations of the two multi-level builds (see crypto/CMakeLists.txt), taken from the vendored header so that
+// any signature drift breaks the build. Same configuration as the CMake build: multi-level with a per-level
+// namespace prefix (mldsa44_*, mldsa87_*), included once per parameter set.
+#define MLD_CONFIG_FILE "crypto/mldsa_config.h"
+#define MLD_CONFIG_PARAMETER_SET 44
+#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep (first parameter set)
+#undef MLD_H
+#undef MLD_CONFIG_PARAMETER_SET
+#define MLD_CONFIG_PARAMETER_SET 87
+#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep (second parameter set)
+
+static_assert(MLDSA44_PUBLICKEYBYTES == mldsa::MLDSA44_PUBKEY_SIZE);
+static_assert(MLDSA44_BYTES == mldsa::MLDSA44_SIG_SIZE);
+static_assert(MLDSA87_PUBLICKEYBYTES == mldsa::MLDSA87_PUBKEY_SIZE);
+static_assert(MLDSA87_BYTES == mldsa::MLDSA87_SIG_SIZE);
 
 namespace mldsa {
 namespace {
-constexpr size_t MLDSA44_SK_SIZE{2560};
-constexpr size_t MLDSA87_SK_SIZE{4896};
+constexpr size_t MLDSA44_SK_SIZE{MLDSA44_SECRETKEYBYTES};
+constexpr size_t MLDSA87_SK_SIZE{MLDSA87_SECRETKEYBYTES};
 constexpr size_t RND_SIZE{32};
 } // namespace
 
