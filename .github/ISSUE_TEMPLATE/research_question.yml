@@ -1,0 +1,25 @@
+name: Research question
+description: An open design, security or measurement question about the hybrid scheme
+labels: [research]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+    validations:
+      required: true
+  - type: textarea
+    id: background
+    attributes:
+      label: Background and references
+      description: Relevant BIPs, papers, mailing-list threads or code.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: What would settle it?
+      description: A measurement, proof sketch, test vector, second implementation, etc.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [consensus, policy, wallet, crypto, performance, interop, bip-alignment, other]

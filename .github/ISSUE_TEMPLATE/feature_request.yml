@@ -1,41 +1,38 @@
-name: Feature Request
-description: Suggest an idea for this project.
-labels: [Feature]
+name: Feature request
+description: Propose an improvement or new capability
+labels: []
 body:
-  - type: markdown
-    attributes:
-      value: |
-        If you use AI tools when opening this issue, please read the [AI policy](https://github.com/bitcoin/bitcoin/blob/master/doc/AI_POLICY.md).
-
   - type: textarea
-    id: feature
+    id: problem
     attributes:
-      label: Please describe the feature you'd like to see added.
-      description: Attach screenshots or logs if applicable.
+      label: Problem or goal
+      description: What are you trying to do, and why can't you today?
     validations:
       required: true
   - type: textarea
-    id: related-problem
+    id: proposal
     attributes:
-      label: Is your feature related to a problem, if so please describe it.
-      description: Attach screenshots or logs if applicable.
+      label: Proposed change
     validations:
-      required: false
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [consensus, policy, wallet, psbt, descriptors, bip-322, crypto, fuzzing, performance, build/ci, docs, interop, other]
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Roadmap tier (if known)
+      options: ["Tier 1: before a public signet", "Tier 2: before upstream review", "Tier 3: before activation talk", "Not sure"]
   - type: textarea
-    id: solution
+    id: consensus
     attributes:
-      label: Describe the solution you'd like
-    validations:
-      required: false
+      label: Consensus or draft-BIP impact
+      description: Does this change consensus rules, policy or the draft BIPs in doc/bips?
   - type: textarea
     id: alternatives
     attributes:
-      label: Describe any alternatives you've considered
-    validations:
-      required: false
-  - type: textarea
-    id: additional-context
-    attributes:
-      label: Please leave any additional context
-    validations:
-      required: false
+      label: Alternatives considered

@@ -1,0 +1,55 @@
+name: Bug report
+description: Something in this fork behaves incorrectly (regtest/signet only)
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is experimental research code. Use regtest or signet with worthless coins only.
+        Security vulnerabilities: do NOT file here; see SECURITY.md and report privately.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Expected versus actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands, descriptors (no private keys), or a failing functional test.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [consensus, policy, wallet, psbt, descriptors, bip-322, crypto, fuzzing, performance, build/ci, docs, other]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      description: Output of `git rev-parse HEAD` or `bitcoind -version`.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS, architecture and compiler
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or output
+      render: text
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Checks
+      options:
+        - label: I am using regtest or signet, not real funds.
+          required: true
+        - label: This is not a security vulnerability (those go through private reporting).
+          required: true

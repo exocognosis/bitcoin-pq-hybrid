@@ -1,8 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
-  - name: Bitcoin Core Security Policy
-    url: https://github.com/bitcoin/bitcoin/blob/master/SECURITY.md
-    about: View security policy
-  - name: Bitcoin Core Developers
-    url: https://bitcoincore.org
-    about: Bitcoin Core homepage
+  - name: Questions and discussion
+    url: https://github.com/exocognosis/bitcoin-pq-hybrid/discussions
+    about: Ask questions or discuss design in Discussions, not issues.
+  - name: Report a security vulnerability
+    url: https://github.com/exocognosis/bitcoin-pq-hybrid/blob/p2mr-hybrid-mldsa/SECURITY.md
+    about: Read the security policy and report privately. Do not open a public issue.

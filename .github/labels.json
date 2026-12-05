@@ -1,0 +1,102 @@
+[
+  {
+    "name": "consensus",
+    "color": "d73a4a",
+    "description": "Consensus rules: script, opcodes, sighash, deployments"
+  },
+  {
+    "name": "policy",
+    "color": "e99695",
+    "description": "Standardness and relay policy"
+  },
+  {
+    "name": "wallet",
+    "color": "0e8a16",
+    "description": "Wallet, key custody and signing"
+  },
+  {
+    "name": "psbt",
+    "color": "1d76db",
+    "description": "PSBT fields and flows"
+  },
+  {
+    "name": "descriptors",
+    "color": "5319e7",
+    "description": "Output descriptors (mr(), hybrid, ...)"
+  },
+  {
+    "name": "bip-322",
+    "color": "c2e0c6",
+    "description": "BIP-322 message proofs"
+  },
+  {
+    "name": "crypto",
+    "color": "fbca04",
+    "description": "ML-DSA and cryptographic primitives"
+  },
+  {
+    "name": "fuzzing",
+    "color": "f9d0c4",
+    "description": "Fuzz targets, sanitizers, corpora"
+  },
+  {
+    "name": "performance",
+    "color": "ff7619",
+    "description": "Benchmarks and validation cost"
+  },
+  {
+    "name": "ci-build",
+    "color": "bfd4f2",
+    "description": "Build system, CI, reproducible builds"
+  },
+  {
+    "name": "docs",
+    "color": "0075ca",
+    "description": "Documentation"
+  },
+  {
+    "name": "research",
+    "color": "d4c5f9",
+    "description": "Open research or design question"
+  },
+  {
+    "name": "interop",
+    "color": "006b75",
+    "description": "Interoperability, second implementations, vectors"
+  },
+  {
+    "name": "security",
+    "color": "b60205",
+    "description": "Security hardening (report vulnerabilities privately)"
+  },
+  {
+    "name": "tier-1",
+    "color": "a2eeef",
+    "description": "Roadmap tier 1: before a public signet"
+  },
+  {
+    "name": "tier-2",
+    "color": "7ec8e3",
+    "description": "Roadmap tier 2: before upstream review"
+  },
+  {
+    "name": "tier-3",
+    "color": "c5def5",
+    "description": "Roadmap tier 3: before activation talk"
+  },
+  {
+    "name": "good first issue",
+    "color": "7057ff",
+    "description": "Good for newcomers"
+  },
+  {
+    "name": "help wanted",
+    "color": "008672",
+    "description": "Extra attention is welcome"
+  },
+  {
+    "name": "question",
+    "color": "cc317c",
+    "description": "Further information is requested"
+  }
+]
