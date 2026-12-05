@@ -3634,9 +3634,52 @@ void CWallet::ConnectScriptPubKeyManNotifiers()
     }
 }
 
+/** Whether a (public) descriptor string contains an extended public key inside the ML-DSA branch: its full path
+ *  (origin steps, then the derivation steps written after the key) starts with 9360'. Without an origin, only a
+ *  master key (depth 0) has a known path. */
+static bool HasMLDSABranchXpub(const std::string& str)
+{
+    static constexpr std::string_view B58{"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"};
+    const auto is_b58{[&](size_t i) { return i < str.size() && B58.find(str[i]) != std::string_view::npos; }};
+    const auto is_branch{[](std::string_view step) { return step == "9360h" || step == "9360'" || step == "9360H"; }};
+    size_t pos{0};
+    while (pos < str.size()) {
+        if (!is_b58(pos)) { ++pos; continue; }
+        size_t end{pos};
+        while (is_b58(end)) ++end;
+        const size_t begin{pos};
+        pos = end;
+        if (begin > 0 && str[begin - 1] != '(' && str[begin - 1] != ',' && str[begin - 1] != ']') continue;
+        const CExtPubKey ext{DecodeExtPubKey(str.substr(begin, end - begin))};
+        if (!ext.pubkey.IsValid()) continue;
+        std::vector<std::string> steps;
+        if (begin > 0 && str[begin - 1] == ']') {
+            const size_t open{str.rfind('[', begin - 1)};
+            if (open == std::string::npos) continue;
+            auto origin{util::SplitString(str.substr(open + 1, begin - 2 - open), '/')};
+            steps.insert(steps.end(), origin.begin() + 1, origin.end()); // skip the fingerprint
+        } else if (ext.nDepth != 0) {
+            continue;
+        }
+        if (steps.empty()) {
+            size_t step_end{end};
+            if (end < str.size() && str[end] == '/') {
+                step_end = str.find_first_of("/,)<", end + 1);
+                if (step_end == std::string::npos) step_end = str.size();
+                steps.emplace_back(str.substr(end + 1, step_end - end - 1));
+            }
+        }
+        if (!steps.empty() && is_branch(steps.front())) return true;
+    }
+    return false;
+}
+
 util::Result<void> CWallet::CheckMLDSARootExposure(const Descriptor& desc) const
 {
     AssertLockHeld(cs_wallet);
+    if (HasMLDSABranchXpub(desc.ToString())) {
+        return util::Error{Untranslated("this wallet exposes the ML-DSA root key; use a blank wallet")};
+    }
     const auto exposes{[&](const std::set<CExtPubKey>& ext_pubs, const std::vector<MLDSAKeyInfo>& pqs) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
         for (const auto& ext : ext_pubs) {
             const CKeyID id{ext.pubkey.GetID()};

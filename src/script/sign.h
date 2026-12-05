@@ -44,9 +44,9 @@ public:
     /** Create a singular (non-script) signature. */
     virtual bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, SigVersion sigversion) const =0;
     virtual bool CreateSchnorrSig(const SigningProvider& provider, std::vector<unsigned char>& sig, const XOnlyPubKey& pubkey, const uint256* leaf_hash, const uint256* merkle_root, SigVersion sigversion) const =0;
-    /** Create an ML-DSA signature for a hybrid (leaf version 0xc4) P2MR leaf. Default: unsupported. */
     /** Sighash type this creator signs with (SIGHASH_DEFAULT unless configured otherwise). */
     virtual int SigHashType() const { return SIGHASH_DEFAULT; }
+    /** Create an ML-DSA signature for a hybrid (leaf version 0xc4) P2MR leaf. Default: unsupported. */
     virtual bool CreateMLDSASig(const SigningProvider& provider, std::vector<unsigned char>& sig, const std::vector<unsigned char>& pq_pk, const uint256& leaf_hash, SigVersion sigversion) const { return false; }
     virtual std::vector<uint8_t> CreateMuSig2Nonce(const SigningProvider& provider, const CPubKey& aggregate_pubkey, const CPubKey& script_pubkey, const CPubKey& part_pubkey, const uint256* leaf_hash, const uint256* merkle_root, SigVersion sigversion, const SignatureData& sigdata) const =0;
     virtual bool CreateMuSig2PartialSig(const SigningProvider& provider, uint256& partial_sig, const CPubKey& aggregate_pubkey, const CPubKey& script_pubkey, const CPubKey& part_pubkey, const uint256* leaf_hash, const std::vector<std::pair<uint256, bool>>& tweaks, SigVersion sigversion, const SignatureData& sigdata) const =0;

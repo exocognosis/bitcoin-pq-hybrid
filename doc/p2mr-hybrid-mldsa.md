@@ -10,7 +10,11 @@ implementation follow this guide.
 > key, and with it every ML-DSA key. The wallet enforces this: Rule A (descriptors: EC keys in `mr()`
 > are account-level and never use the `9360'` branch or the ML-DSA root key) and Rule B (hybrid
 > descriptors only in a wallet that never exposed the root: **use a blank wallet**;
-> `createwalletdescriptor` and `addhdkey` refuse protected roots). An encrypted wallet file still
+> `createwalletdescriptor` and `addhdkey` refuse protected roots). Exactly what the wallet refuses to
+> store: a protected ML-DSA root xpub, a master xpub whose fingerprint matches the origin of a stored
+> ML-DSA key (when the origin is given), and any xpub on the `9360'` branch (origin or path starting
+> at `9360'`). Any other ancestor-xpub exposure, and anything outside the wallet (exports, other
+> wallets, auditors), is the operator's responsibility. An encrypted wallet file still
 > contains public data and remains sensitive. Strongest options: **HSM-native mode** (keys generated
 > inside a PKCS#11 HSM, only public keys in the wallet) or a **dedicated master seed used only for
 > ML-DSA**.
@@ -81,8 +85,16 @@ bitcoin-cli finalizepsbt <psbt>; bitcoin-cli sendrawtransaction <hex>
 ```
 
 Cosigners may also sign in parallel and merge with `combinepsbt`. Recovery (T3) is
-`mr({hybrid(EC1,mldsa44(K1)),delayed(10,hybrid(EC2,mldsa87(K2)))})`; the recovery spend is rejected
-`non-BIP68-final` until the delay has passed. P2MR inputs sign with SIGHASH_DEFAULT only
+`mr({hybrid(EC1,mldsa44(K1)),delayed(10,hybrid(EC2,mldsa87(K2)))})`. The recovery wallet signs the
+delayed leaf only if the input's nSequence satisfies the delay, so set `"sequence": N` (N >= the delay,
+here 10) on the input:
+
+```
+bitcoin-cli -rpcwallet=r walletcreatefundedpsbt '[{"txid":"..","vout":0,"sequence":10}]' '[{"addr":0.5}]' 0 '{"add_inputs":false}'
+bitcoin-cli -rpcwallet=r walletprocesspsbt <psbt>    # signs the recovery leaf; without the sequence it stays incomplete
+```
+
+The recovery spend is rejected `non-BIP68-final` until the delay has passed. P2MR inputs sign with SIGHASH_DEFAULT only
 ("P2MR inputs require SIGHASH_DEFAULT").
 
 PSBT fields (proprietary identifier `p2mr`, `0xFC`; this fork owns the identifier): `0x00` ML-DSA
@@ -116,12 +128,14 @@ bitcoin-cli verifymessagebip322 "<address>" "<signature>" "message"
 
 Verification needs no wallet. Known limitations: signatures are currently emitted WITHOUT the
 BIP-322 v2.1 `smp`/`ful`/`pof` prefix, which other software may not accept. A proof with only one of the two
-signatures (Schnorr or ML-DSA) is INVALID. Legacy `signmessage` is unchanged and rejects P2MR addresses.
+signatures (Schnorr or ML-DSA) is INVALID. `signmessagebip322` signs with nSequence 0, so it never
+satisfies a delayed leaf: a wallet holding only recovery keys cannot produce BIP-322 proofs. Legacy `signmessage` is unchanged and rejects P2MR addresses.
 
 ## Fees
 
 The wallet sizes a hybrid input to the largest leaf it can sign: a fee may be overpaid, never
-underpaid. In one size path `mr()` is treated as non-segwit (a small overestimate).
+underpaid. `mr()` inputs are sized as witness inputs, so a transaction mixing P2MR and legacy inputs
+counts the segwit marker and flag and every input's witness stack count.
 
 ---
 

@@ -289,6 +289,13 @@ static UniValue ProcessDescriptorImport(CWallet& wallet, const UniValue& data, c
 
             WalletDescriptor w_desc(std::move(parsed_desc), timestamp, range_start, range_end, next_index);
 
+            // R13: record the ML-DSA roots before the descriptor itself (the exposure check above passed), so a failure
+            // can never leave a stored mr() descriptor without root protection. If adding the descriptor fails after
+            // this, the roots stay protected (fail-safe).
+            if (!wallet.AddMLDSAProtectedRoots(*w_desc.descriptor)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Error: Unable to write the ML-DSA protected roots");
+            }
+
             // Add descriptor to the wallet (a failure to store ML-DSA seeds throws; report it for this request only)
             auto spk_manager_res{[&]() EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet) {
                 try {
@@ -300,9 +307,6 @@ static UniValue ProcessDescriptorImport(CWallet& wallet, const UniValue& data, c
 
             if (!spk_manager_res) {
                 throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Could not add descriptor '%s': %s", descriptor, util::ErrorString(spk_manager_res).original));
-            }
-            if (!wallet.AddMLDSAProtectedRoots(*w_desc.descriptor)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Error: Unable to write the ML-DSA protected roots");
             }
 
             auto& spk_manager = spk_manager_res.value().get();

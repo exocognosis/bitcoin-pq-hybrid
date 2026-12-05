@@ -2213,11 +2213,11 @@ public:
         assert(m_subdescriptor_args.size() == m_depths.size());
     }
     bool IsSingleType() const final { return true; }
+    bool IsP2MR() const override { return true; }
     std::optional<int64_t> ScriptSize() const override { return 1 + 1 + 32; }
 
     /** Largest witness over the hybrid leaves (the sibling is never spent). Signature sizes are fixed, so the value
-     *  is the same with and without use_max_sig. Note: GetOutputType() is unset, so the wallet's IsSegwit() treats
-     *  mr() as non-segwit and its input size estimate counts a few extra bytes (a slight overestimate). */
+     *  is the same with and without use_max_sig. GetOutputType() is unset; the wallet's IsSegwit() uses IsP2MR(). */
     std::optional<int64_t> MaxSatSize(bool) const override
     {
         int64_t max{0};

@@ -47,6 +47,7 @@ static constexpr size_t OUTPUT_GROUP_MAX_ENTRIES{100};
 
 /** Whether the descriptor represents, directly or not, a witness program. */
 static bool IsSegwit(const Descriptor& desc) {
+    if (desc.IsP2MR()) return true; // witness v2, no OutputType
     if (const auto typ = desc.GetOutputType()) return *typ != OutputType::LEGACY;
     return false;
 }

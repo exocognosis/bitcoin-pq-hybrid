@@ -183,6 +183,7 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         self.test_t3()
         self.test_hsm()
         self.test_bumpfee()
+        self.test_mixed_legacy_inputs()
         self.test_reload()
         self.test_export_import()
         self.test_root_protection()
@@ -411,6 +412,26 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         self.gen(1)
         assert_equal(w.gettransaction(bump["txid"])["confirmations"], 1)
 
+    def test_mixed_legacy_inputs(self):
+        self.log.info("Fees: one P2MR input with many P2PKH inputs is sized as a segwit transaction")
+        node = self.nodes[0]
+        node.createwallet("mixed", blank=True)
+        w = node.get_wallet_rpc("mixed")
+        self.import_mr(w, f"mr(hybrid({self.pair(xprv('mixed'), '44')}))")
+        pkh = {"desc": descsum_create(f"pkh({ec_key(xprv('mixed-pkh'), '*')})"), "timestamp": "now", "active": True,
+               "range": [0, 20]}
+        change = {"desc": descsum_create(f"tr({ec_key(xprv('mixed-change'), '*')})"), "timestamp": "now", "active": True,
+                  "internal": True}
+        assert all(r["success"] for r in w.importdescriptors([pkh, change]))
+        for n_pkh in [6, 10]:
+            mr_addr = node.deriveaddresses(self.mr_desc(w))[0]
+            pkh_addrs = [w.getnewaddress(address_type="legacy") for _ in range(n_pkh)]
+            txid = self.funder.send(outputs=[{mr_addr: Decimal("0.2")}] + [{a: Decimal("0.05")} for a in pkh_addrs])["txid"]
+            self.gen(1)
+            inputs = [{"txid": u["txid"], "vout": u["vout"]} for u in w.listunspent() if u["txid"] == txid]
+            assert_equal(len(inputs), n_pkh + 1)
+            self.send_and_check(w, f"T1-44 + {n_pkh} P2PKH", inputs=inputs, amount=Decimal("0.25"))
+
     def test_reload(self):
         self.log.info("Reload: the ML-DSA secret survives unloadwallet/loadwallet")
         node = self.nodes[0]
@@ -502,6 +523,22 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         res = w.importdescriptors([{"desc": descsum_create(f"wpkh({master}/84h/1h/0h/0/*)"), "timestamp": "now"}])[0]
         assert_equal(res["error"]["message"], ROOT_B_ERROR)
 
+        self.log.info("  no xpub inside the 9360' branch, whatever its origin or hardened derivation")
+        fp = root._fingerprint().hex()
+        branch = root.derive_path("9360h/0h")
+        for d in [f"tr([{fp}/9360h/0h]{branch.pubkey().to_string()}/0/*)",
+                  f"tr([{fp}/9360'/0']{branch.pubkey().to_string()}/0/*)",
+                  f"wpkh([{fp}/9360h]{root.derive_path('9360h').to_string()}/0h/0/*)",
+                  f"tr({xprv('r13-fresh').to_string()}/9360h/0h/0/*)"]:
+            res = w.importdescriptors([{"desc": descsum_create(d), "timestamp": "now"}])[0]
+            assert not res["success"], d
+            assert_equal(res["error"]["message"], ROOT_B_ERROR)
+        # Same refusal in a wallet without any hybrid descriptor; a non-9360' origin is still accepted.
+        assert_equal(self.funder.importdescriptors([{"desc": descsum_create(f"tr([{fp}/9360h/0h]{branch.pubkey().to_string()}/0/*)"),
+                                                     "timestamp": "now"}])[0]["error"]["message"], ROOT_B_ERROR)
+        assert w.importdescriptors([{"desc": descsum_create(f"tr([{fp}/86h/1h/1h]{root.derive_path('86h/1h/1h').to_string()}/0/*)"),
+                                     "timestamp": "now"}])[0]["success"]
+
         self.log.info("  createwalletdescriptor and addhdkey cannot store a protected root either")
         pq_root, other = xprv("r13-pq"), xprv("r13-other")
         node.createwallet("r13_c", blank=True)
@@ -587,6 +624,43 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
             assert_equal(self.count_records(keys, SEED_RECORD), 1)
             assert_equal(self.count_records(keys, CSEED_RECORD), 0)
             node.loadwallet("t1_44")
+            self.test_plaintext_seed_in_encrypted_wallet()
+
+    def test_plaintext_seed_in_encrypted_wallet(self):
+        self.log.info("  a plaintext ML-DSA seed planted into an encrypted wallet makes it fail to load as corrupt")
+        node = self.nodes[0]
+        root = xprv("enc-planted")
+        # Public EC key, private ML-DSA key: the descriptor holds no EC private key, so only the seed check applies.
+        desc = f"mr(hybrid({ec_key(root, private=False)},mldsa87({root.to_string()}/{PQ_PATH['87']})))"
+        node.createwallet("enc_planted", passphrase="pass", blank=True)
+        w = node.get_wallet_rpc("enc_planted")
+        w.walletpassphrase("pass", 600)
+        self.import_mr(w, desc)
+        node.unloadwallet("enc_planted")
+        dumpfile = node.datadir_path / "enc_planted.dump"
+        self.run_wallet_tool("enc_planted", f"-dumpfile={dumpfile}", "dump")
+        cprefix, prefix = ser_string(CSEED_RECORD.encode()).hex(), ser_string(SEED_RECORD.encode()).hex()
+        # Drop the encrypted ML-DSA root key too: without any encrypted key in the descriptor, only the
+        # "plaintext seed in an encrypted wallet" check can reject the planted record.
+        ckey_prefix = ser_string(b"walletdescriptorckey").hex()
+        seed = derive_mldsa_seed(root.derive_path(PQ_PATH["87"]).key.get_bytes(), "87")
+        out, planted = [], 0
+        for line in dumpfile.read_text().splitlines()[:-1]:  # the last line is the checksum
+            key, value = line.split(",")
+            if key.startswith(ckey_prefix):
+                continue
+            if key.startswith(cprefix):
+                key, value = prefix + key[len(cprefix):], value[:2] + "20" + seed.hex()
+                planted += 1
+            out.append(f"{key},{value}\n")
+        assert_equal(planted, 1)
+        out.append(f"checksum,{dump_checksum(out)}\n")
+        edited = node.datadir_path / "enc_planted_plain.dump"
+        edited.write_text("".join(out))
+        self.run_wallet_tool("enc_planted_plain", f"-dumpfile={edited}", "createfromdump")
+        assert_raises_rpc_error(-4, "Wallet corrupted", node.loadwallet, "enc_planted_plain")
+        # The untouched encrypted wallet still loads.
+        node.loadwallet("enc_planted")
 
     def test_activation_gate(self):
         self.log.info("R12: before MLDSA_HYBRID activation mr() imports are refused and P2MR inputs are not signed")

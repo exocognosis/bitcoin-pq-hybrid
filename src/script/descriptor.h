@@ -193,6 +193,9 @@ struct Descriptor {
     /** @return The OutputType of the scriptPubKey(s) produced by this descriptor. Or nullopt if indeterminate (multiple or none) */
     virtual std::optional<OutputType> GetOutputType() const = 0;
 
+    /** Whether the output script is a BIP 360 P2MR witness v2 program (mr()); it has no OutputType. */
+    virtual bool IsP2MR() const { return false; }
+
     /** Get the size of the scriptPubKey for this descriptor. */
     virtual std::optional<int64_t> ScriptSize() const = 0;
 

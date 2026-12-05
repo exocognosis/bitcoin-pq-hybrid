@@ -1242,16 +1242,6 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
         });
         result = std::max(roots_res.m_result, result);
 
-        // An encrypted wallet never holds an unencrypted ML-DSA seed.
-        if (pwallet->HasEncryptionKeys()) {
-            for (const auto* spkm : pwallet->GetAllScriptPubKeyMans()) {
-                const auto* desc_spkm{dynamic_cast<const DescriptorScriptPubKeyMan*>(spkm)};
-                if (desc_spkm && desc_spkm->HasPlaintextMLDSASeeds()) {
-                    pwallet->WalletLogPrintf("Error: unencrypted ML-DSA seed in an encrypted wallet\n");
-                    result = DBErrors::CORRUPT;
-                }
-            }
-        }
         // Early return if there are unknown descriptors. Later loading of ACTIVEINTERNALSPK and ACTIVEEXTERNALEXPK
         // may reference the unknown descriptor's ID which can result in a misleading corruption error
         // when in reality the wallet is simply too new.
@@ -1265,6 +1255,17 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
 
         // Load decryption keys
         result = std::max(LoadDecryptionKeys(pwallet, *m_batch), result);
+
+        // An encrypted wallet never holds an unencrypted ML-DSA seed (checked once the master keys are loaded).
+        if (pwallet->HasEncryptionKeys()) {
+            for (const auto* spkm : pwallet->GetAllScriptPubKeyMans()) {
+                const auto* desc_spkm{dynamic_cast<const DescriptorScriptPubKeyMan*>(spkm)};
+                if (desc_spkm && desc_spkm->HasPlaintextMLDSASeeds()) {
+                    pwallet->WalletLogPrintf("Error: unencrypted ML-DSA seed in an encrypted wallet\n");
+                    result = DBErrors::CORRUPT;
+                }
+            }
+        }
 
         // Load tx records
         result = std::max(LoadTxRecords(pwallet, *m_batch, any_unordered), result);
