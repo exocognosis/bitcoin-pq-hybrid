@@ -105,6 +105,8 @@ BASE_SCRIPTS = [
     'feature_fee_estimation.py',
     'feature_taproot.py',
     'feature_p2mr.py',
+    'feature_p2mr_hybrid.py',
+    'mempool_p2mr_hybrid.py',
     'feature_block.py',
     'mempool_ephemeral_dust.py',
     'wallet_conflicts.py',
