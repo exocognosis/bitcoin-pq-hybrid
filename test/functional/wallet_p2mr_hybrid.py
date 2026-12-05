@@ -529,7 +529,8 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         for d in [f"tr([{fp}/9360h/0h]{branch.pubkey().to_string()}/0/*)",
                   f"tr([{fp}/9360'/0']{branch.pubkey().to_string()}/0/*)",
                   f"wpkh([{fp}/9360h]{root.derive_path('9360h').to_string()}/0h/0/*)",
-                  f"tr({xprv('r13-fresh').to_string()}/9360h/0h/0/*)"]:
+                  f"tr({xprv('r13-fresh').to_string()}/9360h/0h/0/*)",
+                  f"tr({root.derive_path('9360h').to_string()}/0/*)"]:  # no origin: the 9360' node itself
             res = w.importdescriptors([{"desc": descsum_create(d), "timestamp": "now"}])[0]
             assert not res["success"], d
             assert_equal(res["error"]["message"], ROOT_B_ERROR)

@@ -12,9 +12,10 @@ implementation follow this guide.
 > descriptors only in a wallet that never exposed the root: **use a blank wallet**;
 > `createwalletdescriptor` and `addhdkey` refuse protected roots). Exactly what the wallet refuses to
 > store: a protected ML-DSA root xpub, a master xpub whose fingerprint matches the origin of a stored
-> ML-DSA key (when the origin is given), and any xpub on the `9360'` branch (origin or path starting
-> at `9360'`). Any other ancestor-xpub exposure, and anything outside the wallet (exports, other
-> wallets, auditors), is the operator's responsibility. An encrypted wallet file still
+> ML-DSA key (when the origin is given), and any xpub whose key origin (or, for a master xpub, its
+> derivation path) starts at `9360'`, including the `9360'` node itself. An xpub given without origin
+> below that node cannot be placed and is not refused: that, any other ancestor-xpub exposure, and
+> anything outside the wallet (exports, other wallets, auditors) is the operator's responsibility. An encrypted wallet file still
 > contains public data and remains sensitive. Strongest options: **HSM-native mode** (keys generated
 > inside a PKCS#11 HSM, only public keys in the wallet) or a **dedicated master seed used only for
 > ML-DSA**.
@@ -86,8 +87,8 @@ bitcoin-cli finalizepsbt <psbt>; bitcoin-cli sendrawtransaction <hex>
 
 Cosigners may also sign in parallel and merge with `combinepsbt`. Recovery (T3) is
 `mr({hybrid(EC1,mldsa44(K1)),delayed(10,hybrid(EC2,mldsa87(K2)))})`. The recovery wallet signs the
-delayed leaf only if the input's nSequence satisfies the delay, so set `"sequence": N` (N >= the delay,
-here 10) on the input:
+delayed leaf only if the input's nSequence satisfies the delay, so set `"sequence": N` on the input
+(block delays: N >= the delay, here 10; 512-second delays also need the BIP 68 time-type flag, bit 22):
 
 ```
 bitcoin-cli -rpcwallet=r walletcreatefundedpsbt '[{"txid":"..","vout":0,"sequence":10}]' '[{"addr":0.5}]' 0 '{"add_inputs":false}'

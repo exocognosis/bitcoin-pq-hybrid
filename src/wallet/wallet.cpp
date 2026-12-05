@@ -3636,7 +3636,7 @@ void CWallet::ConnectScriptPubKeyManNotifiers()
 
 /** Whether a (public) descriptor string contains an extended public key inside the ML-DSA branch: its full path
  *  (origin steps, then the derivation steps written after the key) starts with 9360'. Without an origin, only a
- *  master key (depth 0) has a known path. */
+ *  master key (depth 0) and the 9360' node itself (depth 1, child 9360') can be placed. */
 static bool HasMLDSABranchXpub(const std::string& str)
 {
     static constexpr std::string_view B58{"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"};
@@ -3658,8 +3658,10 @@ static bool HasMLDSABranchXpub(const std::string& str)
             if (open == std::string::npos) continue;
             auto origin{util::SplitString(str.substr(open + 1, begin - 2 - open), '/')};
             steps.insert(steps.end(), origin.begin() + 1, origin.end()); // skip the fingerprint
+        } else if (ext.nDepth == 1 && ext.nChild == (0x80000000U | 9360)) {
+            return true; // the 9360' branch node itself
         } else if (ext.nDepth != 0) {
-            continue;
+            continue; // an origin-less key below the master cannot be placed
         }
         if (steps.empty()) {
             size_t step_end{end};
