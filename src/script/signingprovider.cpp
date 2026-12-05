@@ -182,7 +182,10 @@ FlatSigningProvider& FlatSigningProvider::Merge(FlatSigningProvider&& b)
     origins.merge(b.origins);
     tr_trees.merge(b.tr_trees);
     aggregate_pubkeys.merge(b.aggregate_pubkeys);
-    p2mr_spends.merge(b.p2mr_spends);
+    for (auto& [program, data] : b.p2mr_spends) {
+        auto [it, inserted] = p2mr_spends.try_emplace(program, std::move(data));
+        if (!inserted) it->second.Merge(std::move(data));
+    }
     mldsa_keys.merge(b.mldsa_keys);
     mldsa_origins.merge(b.mldsa_origins);
     // We shouldn't be merging 2 different sessions, just overwrite with b's sessions.
@@ -424,6 +427,14 @@ bool MultiSigningProvider::GetMLDSAKeyOrigin(const std::vector<unsigned char>& p
     }
     ret.hash = ComputeTapbranchHash(a.hash, b.hash);
     return ret;
+}
+
+void P2MRSpendData::Merge(P2MRSpendData other)
+{
+    assert(merkle_root == other.merkle_root);
+    for (auto& [key, control_blocks] : other.scripts) {
+        scripts[key].merge(std::move(control_blocks));
+    }
 }
 
 void TaprootSpendData::Merge(TaprootSpendData other)

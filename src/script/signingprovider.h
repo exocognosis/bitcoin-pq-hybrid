@@ -64,6 +64,8 @@ struct P2MRSpendData
     uint256 merkle_root;
     /** Map from (script, leaf_version) to (sets of) control blocks, cheapest first. */
     std::map<std::pair<std::vector<unsigned char>, int>, std::set<std::vector<unsigned char>, ShortestVectorFirstComparator>> scripts;
+    /** Merge other P2MRSpendData (same program) into this. */
+    void Merge(P2MRSpendData other);
 };
 
 /** Utility class to construct Taproot outputs from internal key and script tree. */

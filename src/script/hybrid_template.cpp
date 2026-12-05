@@ -60,6 +60,8 @@ bool PqKey(const Op& op, std::vector<unsigned char>& out)
 
 } // namespace
 
+static CScript BuildHybridLeafUnchecked(const HybridTemplate& t);
+
 std::optional<HybridTemplate> MatchHybridLeaf(const CScript& script)
 {
     std::vector<Op> ops;
@@ -107,11 +109,11 @@ std::optional<HybridTemplate> MatchHybridLeaf(const CScript& script)
         t.shape = HybridShape::MULTI;
     }
     // Reject non-canonical encodings (non-minimal pushes etc.) so matching and building are exact inverses.
-    if (BuildHybridLeaf(t) != script) return std::nullopt;
+    if (BuildHybridLeafUnchecked(t) != script) return std::nullopt;
     return t;
 }
 
-CScript BuildHybridLeaf(const HybridTemplate& t)
+static CScript BuildHybridLeafUnchecked(const HybridTemplate& t)
 {
     CScript s;
     if (t.csv_delay) s << int64_t{*t.csv_delay} << OP_CHECKSEQUENCEVERIFY << OP_DROP;
@@ -129,6 +131,28 @@ CScript BuildHybridLeaf(const HybridTemplate& t)
     }
     s << int64_t{t.k} << OP_NUMEQUAL;
     return s;
+}
+
+bool IsSafeHybridCsvDelay(uint32_t d)
+{
+    constexpr uint32_t allowed{CTxIn::SEQUENCE_LOCKTIME_TYPE_FLAG | CTxIn::SEQUENCE_LOCKTIME_MASK};
+    return (d & ~allowed) == 0 && (d & CTxIn::SEQUENCE_LOCKTIME_MASK) >= 1;
+}
+
+std::optional<CScript> BuildHybridLeaf(const HybridTemplate& t)
+{
+    const size_t n = t.ec_keys.size();
+    if (n < 1 || n > MAX_HYBRID_MULTI_KEYS || t.pq_keys.size() != n) return std::nullopt;
+    if (t.k < 1 || static_cast<size_t>(t.k) > n) return std::nullopt;
+    if (t.shape == HybridShape::SINGLE && (n != 1 || t.k != 1)) return std::nullopt;
+    for (const auto& pq : t.pq_keys) {
+        if (pq.size() != mldsa::MLDSA44_PUBKEY_SIZE && pq.size() != mldsa::MLDSA87_PUBKEY_SIZE) return std::nullopt;
+    }
+    for (const auto& ec : t.ec_keys) {
+        if (!ec.IsFullyValid()) return std::nullopt;
+    }
+    if (t.csv_delay && !IsSafeHybridCsvDelay(*t.csv_delay)) return std::nullopt;
+    return BuildHybridLeafUnchecked(t);
 }
 
 const CScript& UnspendableSiblingScript()
