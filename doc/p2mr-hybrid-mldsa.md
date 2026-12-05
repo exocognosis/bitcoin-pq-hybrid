@@ -22,4 +22,8 @@ TXHASH `0xbd` (BIP-346), TWEAKADD `0xbe` (BIP-449).
 Free candidates if values must change: leaf version `0xc4` (no BIP use found);
 opcodes `0xbf`/`0xc0` (OP_SUCCESS191/192; no BIP use found — `0xbe`=OP_SUCCESS190 is taken by BIP-449); key_version `0x02` (no BIP use).
 
-Values NOT changed: per dispatch instruction, Task 1 stopped with NEEDS_CONTEXT pending a decision.
+Ruling (coordinator, commit 347866317) — final values:
+- `LEAF_VERSION_HYBRID = 0xc4` (was 0xc2; avoids BIP-441)
+- `MLDSA_KEY_VERSION = 0x02` (was 0x01; avoids BIP-118)
+- `OP_CHECKSIG_MLDSA = 0xbf`, `OP_CHECKSIGADD_MLDSA = 0xc0` (were 0xbb/0xbc; avoids BIP-443/345)
+- P2MR stays witness v2 per BIP-360 verbatim (BIP-460 overlap is upstream).
