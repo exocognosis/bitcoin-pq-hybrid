@@ -21,6 +21,7 @@
 #include <util/check.h>
 #include <util/translation.h>
 
+#include <cassert>
 #include <cstddef>
 #include <map>
 #include <span>
@@ -131,7 +132,46 @@ static void VerifyNestedIfScript(benchmark::Bench& bench)
         });
 }
 
+/** Hybrid tapscript (P2MR leaf 0xc4) moving six 4700-byte witness items around with allowlisted move opcodes. */
+static void VerifyHybridLargeMoveBench(benchmark::Bench& bench, const std::vector<opcodetype>& body, int repeat)
+{
+    CScript script;
+    for (int i = 0; i < repeat; ++i) {
+        for (const auto op : body) script << op;
+    }
+    script << OP_2DROP << OP_2DROP << OP_2DROP << OP_1;
+
+    const uint256 sibling{uint256::ONE};
+    const uint256 root{ComputeTapbranchHash(ComputeTapleafHash(LEAF_VERSION_HYBRID, script), sibling)};
+    std::vector<unsigned char> control{static_cast<unsigned char>(LEAF_VERSION_HYBRID | 1)};
+    control.insert(control.end(), sibling.begin(), sibling.end());
+
+    const CTxOut prevout{1000, CScript() << OP_2 << ToByteVector(root)};
+    CMutableTransaction mtx;
+    mtx.vin.resize(1);
+    mtx.vout.emplace_back(900, CScript() << OP_TRUE);
+    for (int i = 0; i < 6; ++i) mtx.vin[0].scriptWitness.stack.emplace_back(MAX_HYBRID_ELEMENT_SIZE, static_cast<unsigned char>(i));
+    mtx.vin[0].scriptWitness.stack.emplace_back(script.begin(), script.end());
+    mtx.vin[0].scriptWitness.stack.push_back(control);
+    const CTransaction tx{mtx};
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>{prevout});
+    const TransactionSignatureChecker checker{&tx, 0, prevout.nValue, txdata, MissingDataBehavior::ASSERT_FAIL};
+    const script_verify_flags flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_MLDSA_HYBRID};
+
+    bench.run([&] {
+        ScriptError err;
+        const bool ok{VerifyScript(tx.vin[0].scriptSig, prevout.scriptPubKey, &tx.vin[0].scriptWitness, flags, checker, &err)};
+        assert(ok && err == SCRIPT_ERR_OK);
+    });
+}
+
+static void VerifyHybridLarge2Rot(benchmark::Bench& bench) { VerifyHybridLargeMoveBench(bench, {OP_2ROT}, 999); }
+static void VerifyHybridLargeAltstack(benchmark::Bench& bench) { VerifyHybridLargeMoveBench(bench, {OP_TOALTSTACK, OP_FROMALTSTACK}, 500); }
+
 BENCHMARK(VerifyScriptP2WPKH);
 BENCHMARK(VerifyScriptP2TR_KeyPath);
 BENCHMARK(VerifyScriptP2TR_ScriptPath);
 BENCHMARK(VerifyNestedIfScript);
+BENCHMARK(VerifyHybridLarge2Rot);
+BENCHMARK(VerifyHybridLargeAltstack);
