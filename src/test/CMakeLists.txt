@@ -100,6 +100,7 @@ add_executable(test_bitcoin
   script_segwit_tests.cpp
   script_p2mr_tests.cpp
   script_hybrid_tests.cpp
+  script_p2mr_sign_tests.cpp
   hybrid_template_tests.cpp
   policy_hybrid_tests.cpp
   mldsa_tests.cpp

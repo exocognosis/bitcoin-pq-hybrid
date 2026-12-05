@@ -136,6 +136,10 @@ inline constexpr script_verify_flags STANDARD_SCRIPT_VERIFY_FLAGS{MANDATORY_SCRI
 // SCRIPT_VERIFY_P2MR and SCRIPT_VERIFY_MLDSA_HYBRID are deliberately not standard flags: like the pre-activation Taproot
 // policy, the mempool adds them only while the deployment is active at the next block (see MemPoolAccept::PolicyScriptChecks).
 
+/** Script verification flags the wallet uses to check its own signatures: standard policy plus P2MR and hybrid
+ *  ML-DSA leaves, so that P2MR spends are verified as such rather than as an unknown witness version. */
+inline constexpr script_verify_flags WALLET_SCRIPT_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_MLDSA_HYBRID | SCRIPT_VERIFY_HYBRID_STANDARD_SIGHASH};
+
 /** For convenience, standard but not mandatory verify flags. */
 inline constexpr script_verify_flags STANDARD_NOT_MANDATORY_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS & ~MANDATORY_SCRIPT_VERIFY_FLAGS};
 

@@ -7,6 +7,8 @@
 
 #include <addresstype.h>
 #include <coins.h>
+#include <crypto/mldsa.h>
+#include <crypto/sha256.h>
 #include <consensus/amount.h>
 #include <hash.h>
 #include <key.h>
@@ -14,6 +16,7 @@
 #include <policy/policy.h>
 #include <prevector.h>
 #include <primitives/transaction.h>
+#include <script/hybrid_template.h>
 #include <script/keyorigin.h>
 #include <script/miniscript.h>
 #include <script/script.h>
@@ -76,9 +79,11 @@ bool MutableTransactionSignatureCreator::CreateSig(const SigningProvider& provid
     return true;
 }
 
-std::optional<uint256> MutableTransactionSignatureCreator::ComputeSchnorrSignatureHash(const uint256* leaf_hash, SigVersion sigversion) const
+std::optional<uint256> MutableTransactionSignatureCreator::ComputeSchnorrSignatureHash(const uint256* leaf_hash, SigVersion sigversion, uint8_t key_version) const
 {
-    assert(sigversion == SigVersion::TAPROOT || sigversion == SigVersion::TAPSCRIPT);
+    assert(sigversion == SigVersion::TAPROOT || sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::HYBRID_TAPSCRIPT);
+    // Only hybrid tapscript has a non-zero key version (MLDSA_KEY_VERSION for ML-DSA keys).
+    assert(key_version == 0x00 || sigversion == SigVersion::HYBRID_TAPSCRIPT);
 
     // BIP341/BIP342 signing needs lots of precomputed transaction data. While some
     // (non-SIGHASH_DEFAULT) sighash modes exist that can work with just some subset
@@ -88,7 +93,7 @@ std::optional<uint256> MutableTransactionSignatureCreator::ComputeSchnorrSignatu
     ScriptExecutionData execdata;
     execdata.m_annex_init = true;
     execdata.m_annex_present = false; // Only support annex-less signing for now.
-    if (sigversion == SigVersion::TAPSCRIPT) {
+    if (sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::HYBRID_TAPSCRIPT) {
         execdata.m_codeseparator_pos_init = true;
         execdata.m_codeseparator_pos = 0xFFFFFFFF; // Only support non-OP_CODESEPARATOR BIP342 signing for now.
         if (!leaf_hash) return std::nullopt; // BIP342 signing needs leaf hash.
@@ -96,7 +101,7 @@ std::optional<uint256> MutableTransactionSignatureCreator::ComputeSchnorrSignatu
         execdata.m_tapleaf_hash = *leaf_hash;
     }
     uint256 hash;
-    if (!SignatureHashSchnorr(hash, execdata, m_txto, nIn, m_options.sighash_type, sigversion, *m_txdata, MissingDataBehavior::FAIL, /*key_version=*/0x00)) return std::nullopt;
+    if (!SignatureHashSchnorr(hash, execdata, m_txto, nIn, m_options.sighash_type, sigversion, *m_txdata, MissingDataBehavior::FAIL, key_version)) return std::nullopt;
     return hash;
 }
 
@@ -111,6 +116,24 @@ bool MutableTransactionSignatureCreator::CreateSchnorrSig(const SigningProvider&
     sig.resize(64);
     // Use uint256{} as aux_rnd for now.
     if (!key.SignSchnorr(*hash, sig, merkle_root, {})) return false;
+    if (m_options.sighash_type) sig.push_back(m_options.sighash_type);
+    return true;
+}
+
+bool MutableTransactionSignatureCreator::CreateMLDSASig(const SigningProvider& provider, std::vector<unsigned char>& sig, const std::vector<unsigned char>& pq_pk, const uint256& leaf_hash, SigVersion sigversion) const
+{
+    assert(sigversion == SigVersion::HYBRID_TAPSCRIPT);
+
+    uint256 pk_hash;
+    CSHA256().Write(pq_pk.data(), pq_pk.size()).Finalize(pk_hash.begin());
+    std::shared_ptr<const CMLDSAKey> key;
+    if (!provider.GetMLDSAKey(pk_hash, key) || !key || key->GetPubKey() != pq_pk) return false;
+
+    std::optional<uint256> hash = ComputeSchnorrSignatureHash(&leaf_hash, sigversion, MLDSA_KEY_VERSION);
+    if (!hash.has_value()) return false;
+
+    // Hedged signing (fresh randomness): a signature is made once and then reused via SignatureData.
+    if (!key->Sign(*hash, sig)) return false;
     if (m_options.sighash_type) sig.push_back(m_options.sighash_type);
     return true;
 }
@@ -635,6 +658,117 @@ static bool SignTaproot(const SigningProvider& provider, const BaseSignatureCrea
     return false;
 }
 
+static uint256 MLDSAPubKeyHash(const std::vector<unsigned char>& pq_pk)
+{
+    uint256 h;
+    CSHA256().Write(pq_pk.data(), pq_pk.size()).Finalize(h.begin());
+    return h;
+}
+
+/** Schnorr signature for a hybrid leaf key; cached in taproot_script_sigs (the 0xc4 leaf hash keeps entries apart from tapscript ones). */
+static bool CreateHybridSchnorrSig(const BaseSignatureCreator& creator, SignatureData& sigdata, const SigningProvider& provider, std::vector<unsigned char>& sig_out, const XOnlyPubKey& pubkey, const uint256& leaf_hash)
+{
+    KeyOriginInfo info;
+    if (provider.GetKeyOriginByXOnly(pubkey, info)) {
+        auto it = sigdata.taproot_misc_pubkeys.find(pubkey);
+        if (it == sigdata.taproot_misc_pubkeys.end()) {
+            sigdata.taproot_misc_pubkeys.emplace(pubkey, std::make_pair(std::set<uint256>({leaf_hash}), info));
+        } else {
+            it->second.first.insert(leaf_hash);
+        }
+    }
+    const auto lookup_key = std::make_pair(pubkey, leaf_hash);
+    if (auto it = sigdata.taproot_script_sigs.find(lookup_key); it != sigdata.taproot_script_sigs.end()) {
+        sig_out = it->second;
+        return true;
+    }
+    if (!creator.CreateSchnorrSig(provider, sig_out, pubkey, &leaf_hash, nullptr, SigVersion::HYBRID_TAPSCRIPT)) return false;
+    sigdata.taproot_script_sigs[lookup_key] = sig_out;
+    return true;
+}
+
+/** ML-DSA signature for a hybrid leaf key; cached in mldsa_script_sigs (signing is hedged, so never redo it). */
+static bool CreateHybridMLDSASig(const BaseSignatureCreator& creator, SignatureData& sigdata, const SigningProvider& provider, std::vector<unsigned char>& sig_out, const std::vector<unsigned char>& pq_pk, const uint256& leaf_hash)
+{
+    const auto lookup_key = std::make_pair(leaf_hash, MLDSAPubKeyHash(pq_pk));
+    if (auto it = sigdata.mldsa_script_sigs.find(lookup_key); it != sigdata.mldsa_script_sigs.end()) {
+        sig_out = it->second;
+        return true;
+    }
+    if (!creator.CreateMLDSASig(provider, sig_out, pq_pk, leaf_hash, SigVersion::HYBRID_TAPSCRIPT)) return false;
+    sigdata.mldsa_script_sigs[lookup_key] = sig_out;
+    return true;
+}
+
+/** Satisfy a matched hybrid leaf (T1 or T2). Every signature we can make is recorded in sigdata; the stack gets
+ *  exactly k Schnorr and k ML-DSA signatures (empty items for the other keys). Like BIP 342 multi_a, the script
+ *  consumes key 0 first, so the stack is reversed(pq_sigs) + reversed(ec_sigs). */
+static bool SignHybridLeaf(const SigningProvider& provider, const BaseSignatureCreator& creator, SignatureData& sigdata, const HybridTemplate& tmpl, const uint256& leaf_hash, std::vector<valtype>& result)
+{
+    const size_t n{tmpl.ec_keys.size()};
+    const size_t k{static_cast<size_t>(tmpl.k)};
+    std::vector<valtype> ec(n), pq(n);
+    size_t n_ec{0}, n_pq{0};
+    for (size_t i = 0; i < n; ++i) {
+        valtype sig;
+        if (CreateHybridSchnorrSig(creator, sigdata, provider, sig, tmpl.ec_keys[i], leaf_hash) && n_ec < k) {
+            ec[i] = std::move(sig);
+            ++n_ec;
+        }
+    }
+    for (size_t i = 0; i < n; ++i) {
+        valtype sig;
+        if (CreateHybridMLDSASig(creator, sigdata, provider, sig, tmpl.pq_keys[i], leaf_hash) && n_pq < k) {
+            pq[i] = std::move(sig);
+            ++n_pq;
+        }
+    }
+    result.clear();
+    result.insert(result.end(), std::make_move_iterator(pq.rbegin()), std::make_move_iterator(pq.rend()));
+    result.insert(result.end(), std::make_move_iterator(ec.rbegin()), std::make_move_iterator(ec.rend()));
+    return n_ec == k && n_pq == k;
+}
+
+/** Sign a P2MR (BIP 360) output through one of its hybrid (0xc4) leaves. Undelayed leaves are preferred; a delayed
+ *  (recovery) leaf is used only if its CSV delay is safe and the input's nSequence satisfies it. Among completable
+ *  leaves the smallest witness wins. Other leaf versions (such as the OP_RETURN sibling) are never selected. */
+static bool SignP2MR(const SigningProvider& provider, const BaseSignatureCreator& creator, const uint256& program, SignatureData& sigdata, std::vector<valtype>& result)
+{
+    if (sigdata.p2mr_spenddata.merkle_root.IsNull()) sigdata.p2mr_spenddata.merkle_root = program;
+    if (sigdata.p2mr_spenddata.merkle_root != program) return false;
+    P2MRSpendData spenddata;
+    if (provider.GetP2MRSpendData(program, spenddata) && spenddata.merkle_root == program) {
+        sigdata.p2mr_spenddata.Merge(std::move(spenddata));
+    }
+
+    std::optional<std::pair<bool, size_t>> best_key;
+    std::vector<valtype> best;
+    for (const auto& [key, control_blocks] : sigdata.p2mr_spenddata.scripts) {
+        const auto& [script_bytes, leaf_ver] = key;
+        if (leaf_ver != LEAF_VERSION_HYBRID || control_blocks.empty()) continue;
+        const CScript script(script_bytes.begin(), script_bytes.end());
+        const std::optional<HybridTemplate> tmpl{MatchHybridLeaf(script)};
+        if (!tmpl) continue;
+        if (tmpl->csv_delay) {
+            if (!IsSafeHybridCsvDelay(*tmpl->csv_delay)) continue;
+            if (!creator.Checker().CheckSequence(CScriptNum{int64_t{*tmpl->csv_delay}})) continue;
+        }
+        const uint256 leaf_hash{ComputeTapleafHash(LEAF_VERSION_HYBRID, script_bytes)};
+        std::vector<valtype> stack;
+        if (!SignHybridLeaf(provider, creator, sigdata, *tmpl, leaf_hash, stack)) continue;
+        stack.emplace_back(script_bytes.begin(), script_bytes.end());
+        stack.push_back(*control_blocks.begin()); // shortest control block
+        const std::pair<bool, size_t> rank{tmpl->csv_delay.has_value(), GetSerializeSize(stack)};
+        if (!best_key || rank < *best_key) {
+            best_key = rank;
+            best = std::move(stack);
+        }
+    }
+    if (!best_key) return false;
+    result = std::move(best);
+    return true;
+}
+
 /**
  * Sign scriptPubKey using signature made with creator.
  * Signatures are returned in scriptSigRet (or returns false if scriptPubKey can't be signed),
@@ -655,8 +789,9 @@ static bool SignStep(const SigningProvider& provider, const BaseSignatureCreator
     case TxoutType::NONSTANDARD:
     case TxoutType::NULL_DATA:
     case TxoutType::WITNESS_UNKNOWN:
-    case TxoutType::WITNESS_V2_P2MR:
         return false;
+    case TxoutType::WITNESS_V2_P2MR:
+        return SignP2MR(provider, creator, uint256{vSolutions[0]}, sigdata, ret);
     case TxoutType::PUBKEY:
         if (!CreateSig(creator, sigdata, provider, sig, CPubKey(vSolutions[0]), scriptPubKey, sigversion)) return false;
         ret.push_back(std::move(sig));
@@ -802,6 +937,12 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
             sigdata.scriptWitness.stack = std::move(result);
         }
         result.clear();
+    } else if (whichType == TxoutType::WITNESS_V2_P2MR && !P2SH) {
+        sigdata.witness = true;
+        if (solved) {
+            sigdata.scriptWitness.stack = std::move(result);
+        }
+        result.clear();
     } else if (solved && whichType == TxoutType::WITNESS_UNKNOWN) {
         sigdata.witness = true;
     }
@@ -813,7 +954,7 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
     sigdata.scriptSig = PushAll(result);
 
     // Test solution
-    sigdata.complete = solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, creator.Checker());
+    sigdata.complete = solved && VerifyScript(sigdata.scriptSig, fromPubKey, &sigdata.scriptWitness, WALLET_SCRIPT_VERIFY_FLAGS, creator.Checker());
     return sigdata.complete;
 }
 
@@ -862,7 +1003,7 @@ SignatureData DataFromTransaction(const CMutableTransaction& tx, unsigned int nI
     // Get signatures
     MutableTransactionSignatureChecker tx_checker(&tx, nIn, txout.nValue, MissingDataBehavior::FAIL);
     SignatureExtractorChecker extractor_checker(data, tx_checker);
-    if (VerifyScript(data.scriptSig, txout.scriptPubKey, &data.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, extractor_checker)) {
+    if (VerifyScript(data.scriptSig, txout.scriptPubKey, &data.scriptWitness, WALLET_SCRIPT_VERIFY_FLAGS, extractor_checker)) {
         data.complete = true;
         return data;
     }
@@ -936,6 +1077,21 @@ void SignatureData::MergeSignatureData(SignatureData sigdata)
         witness_script = sigdata.witness_script;
     }
     signatures.insert(std::make_move_iterator(sigdata.signatures.begin()), std::make_move_iterator(sigdata.signatures.end()));
+
+    // P2MR hybrid leaves: spend data, ML-DSA signatures, and the Schnorr signatures for hybrid leaves only (other
+    // taproot_script_sigs entries are left alone, as before).
+    if (p2mr_spenddata.merkle_root.IsNull()) p2mr_spenddata.merkle_root = sigdata.p2mr_spenddata.merkle_root;
+    if (!sigdata.p2mr_spenddata.merkle_root.IsNull() && sigdata.p2mr_spenddata.merkle_root == p2mr_spenddata.merkle_root) {
+        p2mr_spenddata.Merge(std::move(sigdata.p2mr_spenddata));
+    }
+    mldsa_script_sigs.insert(std::make_move_iterator(sigdata.mldsa_script_sigs.begin()), std::make_move_iterator(sigdata.mldsa_script_sigs.end()));
+    std::set<uint256> hybrid_leaves;
+    for (const auto& [key, _] : p2mr_spenddata.scripts) {
+        if (key.second == LEAF_VERSION_HYBRID) hybrid_leaves.insert(ComputeTapleafHash(LEAF_VERSION_HYBRID, key.first));
+    }
+    for (auto& [key, sig] : sigdata.taproot_script_sigs) {
+        if (hybrid_leaves.contains(key.second)) taproot_script_sigs.emplace(key, std::move(sig));
+    }
 }
 
 namespace {
@@ -946,6 +1102,7 @@ public:
     DummySignatureChecker() = default;
     bool CheckECDSASignature(const std::vector<unsigned char>& sig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override { return sig.size() != 0; }
     bool CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror) const override { return sig.size() != 0; }
+    bool CheckMLDSASignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror) const override { return sig.size() != 0; }
     bool CheckLockTime(const CScriptNum& nLockTime) const override { return true; }
     bool CheckSequence(const CScriptNum& nSequence) const override { return true; }
 };
@@ -979,6 +1136,14 @@ public:
     bool CreateSchnorrSig(const SigningProvider& provider, std::vector<unsigned char>& sig, const XOnlyPubKey& pubkey, const uint256* leaf_hash, const uint256* tweak, SigVersion sigversion) const override
     {
         sig.assign(64, '\000');
+        return true;
+    }
+    bool CreateMLDSASig(const SigningProvider& provider, std::vector<unsigned char>& sig, const std::vector<unsigned char>& pq_pk, const uint256& leaf_hash, SigVersion sigversion) const override
+    {
+        // Exact signature size for the key's parameter set; no hashtype byte (the wallet signs with SIGHASH_DEFAULT).
+        const auto ps = mldsa::ParamSetFromPubKeySize(pq_pk.size());
+        if (!ps) return false;
+        sig.assign(mldsa::SigSize(*ps), '\000');
         return true;
     }
     std::vector<uint8_t> CreateMuSig2Nonce(const SigningProvider& provider, const CPubKey& aggregate_pubkey, const CPubKey& script_pubkey, const CPubKey& part_pubkey, const uint256* leaf_hash, const uint256* merkle_root, SigVersion sigversion, const SignatureData& sigdata) const override
@@ -1073,7 +1238,7 @@ bool SignTransaction(CMutableTransaction& mtx, const SigningProvider* keystore, 
         }
 
         ScriptError serror = SCRIPT_ERR_OK;
-        if (!sigdata.complete && !VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, TransactionSignatureChecker(&txConst, i, amount, txdata, MissingDataBehavior::FAIL), &serror)) {
+        if (!sigdata.complete && !VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, WALLET_SCRIPT_VERIFY_FLAGS, TransactionSignatureChecker(&txConst, i, amount, txdata, MissingDataBehavior::FAIL), &serror)) {
             if (serror == SCRIPT_ERR_INVALID_STACK_OPERATION) {
                 // Unable to sign input and verification failed (possible attempt to partially sign).
                 input_errors[i] = Untranslated("Unable to sign input, invalid stack size (possibly missing key)");
