@@ -53,6 +53,10 @@ BOOST_AUTO_TEST_CASE(seed_vectors)
             std::vector<unsigned char> sig;
             BOOST_REQUIRE(ck->Sign(msg, sig));
             BOOST_CHECK(Verify(ps, ck->GetPubKey(), sig, msg));
+            std::vector<unsigned char> sig_h2;
+            BOOST_REQUIRE(ck->Sign(msg, sig_h2));
+            BOOST_CHECK(sig != sig_h2); // hedged signatures differ
+            BOOST_CHECK(Verify(ps, ck->GetPubKey(), sig_h2, msg));
             std::vector<unsigned char> sig0;
             BOOST_REQUIRE(ck->Sign(msg, sig0, std::array<unsigned char, 32>{}));
             std::vector<unsigned char> sig1;

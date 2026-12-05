@@ -124,7 +124,7 @@ BOOST_AUTO_TEST_CASE(keygen_matches_signfortest)
     for (const auto ps : {ParamSet::MLDSA44, ParamSet::MLDSA87}) {
         const uint256 seed{uint256::FromHex("0102030405060708091011121314151617181920212223242526272829303132").value()};
         std::vector<unsigned char> sig, pk_ref, pk;
-        SecretKey sk;
+        std::vector<unsigned char> sk(SecretKeySize(ps));
         BOOST_REQUIRE(SignForTest(ps, std::span<const unsigned char, 32>{seed.begin(), 32}, uint256::ONE, sig, pk_ref));
         BOOST_REQUIRE(KeyGenFromSeed(ps, std::span<const unsigned char, 32>{seed.begin(), 32}, pk, sk));
         BOOST_CHECK(pk == pk_ref);
@@ -132,22 +132,28 @@ BOOST_AUTO_TEST_CASE(keygen_matches_signfortest)
     }
 }
 
-BOOST_AUTO_TEST_CASE(sign_verify_hedged)
+BOOST_AUTO_TEST_CASE(sign_verify_explicit_rnd)
 {
     for (const auto ps : {ParamSet::MLDSA44, ParamSet::MLDSA87}) {
         const uint256 seed{uint256::FromHex("a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4c5c6c7c8c9d0d1d2").value()};
         std::vector<unsigned char> pk, s1, s2;
-        SecretKey sk;
+        std::vector<unsigned char> sk(SecretKeySize(ps));
         BOOST_REQUIRE(KeyGenFromSeed(ps, std::span<const unsigned char, 32>{seed.begin(), 32}, pk, sk));
         const uint256 msg{uint256::FromHex("0000000000000000000000000000000000000000000000000000000000000042").value()};
-        BOOST_REQUIRE(Sign(ps, sk, msg, s1));
-        BOOST_REQUIRE(Sign(ps, sk, msg, s2));
+        std::array<unsigned char, 32> rnd1{}, rnd2{};
+        rnd2[0] = 1;
+        BOOST_REQUIRE(Sign(ps, sk, msg, rnd1, s1));
+        BOOST_REQUIRE(Sign(ps, sk, msg, rnd2, s2));
         BOOST_CHECK(s1 != s2);
+        std::vector<unsigned char> s3;
+        BOOST_REQUIRE(Sign(ps, sk, msg, rnd1, s3));
+        BOOST_CHECK(s1 == s3);
         BOOST_CHECK(Verify(ps, pk, s1, msg));
         BOOST_CHECK(Verify(ps, pk, s2, msg));
         // Wrong-size secret key is rejected.
-        SecretKey bad(sk.begin(), sk.end() - 1);
-        BOOST_CHECK(!Sign(ps, bad, msg, s1));
+        std::vector<unsigned char> bad(sk.begin(), sk.end() - 1);
+        BOOST_CHECK(!Sign(ps, bad, msg, rnd1, s1));
+        BOOST_CHECK(!KeyGenFromSeed(ps, std::span<const unsigned char, 32>{seed.begin(), 32}, pk, bad));
     }
 }
 
@@ -163,9 +169,9 @@ BOOST_AUTO_TEST_CASE(sign_deterministic_matches_python)
             const auto seed{Unhex(t["seed"])};
             const uint256 msg{Unhex(t["msg"])};
             std::vector<unsigned char> pk, sig;
-            SecretKey sk;
+            std::vector<unsigned char> sk(SecretKeySize(ps));
             BOOST_REQUIRE(KeyGenFromSeed(ps, std::span<const unsigned char, 32>{seed.data(), 32}, pk, sk));
-            BOOST_REQUIRE(Sign(ps, sk, msg, sig, std::array<unsigned char, 32>{}));
+            BOOST_REQUIRE(Sign(ps, sk, msg, std::array<unsigned char, 32>{}, sig));
             BOOST_CHECK(pk == Unhex(t["pk"]));
             BOOST_CHECK(sig == Unhex(t["sig"]));
         }

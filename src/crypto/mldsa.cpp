@@ -4,11 +4,9 @@
 
 #include <crypto/mldsa.h>
 
-#include <random.h>
-#include <support/cleanse.h>
-
 #include <cstring>
 
+// NOTE: bitcoin_crypto must stay standalone: do not include util/ or support/ headers here.
 // Declarations of the two multi-level builds (see crypto/CMakeLists.txt), taken from the vendored header so that
 // any signature drift breaks the build. Same configuration as the CMake build: multi-level with a per-level
 // namespace prefix (mldsa44_*, mldsa87_*), included once per parameter set.
@@ -86,33 +84,24 @@ bool SignForTest(ParamSet ps, std::span<const unsigned char, 32> seed, const uin
     return ret == 0;
 }
 
-bool KeyGenFromSeed(ParamSet ps, std::span<const unsigned char, 32> xi, std::vector<unsigned char>& pk_out, SecretKey& sk_out)
+size_t SecretKeySize(ParamSet ps) { return ps == ParamSet::MLDSA44 ? MLDSA44_SK_SIZE : MLDSA87_SK_SIZE; }
+
+bool KeyGenFromSeed(ParamSet ps, std::span<const unsigned char, 32> xi, std::vector<unsigned char>& pk_out,
+                    std::span<unsigned char> sk_out)
 {
-    const bool is44{ps == ParamSet::MLDSA44};
+    if (sk_out.size() != SecretKeySize(ps)) return false;
     pk_out.assign(PubKeySize(ps), 0);
-    sk_out.assign(is44 ? MLDSA44_SK_SIZE : MLDSA87_SK_SIZE, 0);
-    const int ret{is44 ? mldsa44_keypair_internal(pk_out.data(), sk_out.data(), xi.data())
-                       : mldsa87_keypair_internal(pk_out.data(), sk_out.data(), xi.data())};
-    if (ret != 0) {
-        pk_out.clear();
-        memory_cleanse(sk_out.data(), sk_out.size());
-        sk_out.clear();
-        return false;
-    }
-    return true;
+    const int ret{ps == ParamSet::MLDSA44 ? mldsa44_keypair_internal(pk_out.data(), sk_out.data(), xi.data())
+                                          : mldsa87_keypair_internal(pk_out.data(), sk_out.data(), xi.data())};
+    if (ret != 0) pk_out.clear();
+    return ret == 0;
 }
 
-bool Sign(ParamSet ps, const SecretKey& sk, const uint256& msg, std::vector<unsigned char>& sig_out,
-          std::optional<std::array<unsigned char, 32>> rnd)
+bool Sign(ParamSet ps, std::span<const unsigned char> sk, const uint256& msg, std::span<const unsigned char, 32> rnd,
+          std::vector<unsigned char>& sig_out)
 {
     const bool is44{ps == ParamSet::MLDSA44};
-    if (sk.size() != (is44 ? MLDSA44_SK_SIZE : MLDSA87_SK_SIZE)) return false;
-    std::array<unsigned char, RND_SIZE> r;
-    if (rnd) {
-        r = *rnd;
-    } else {
-        GetStrongRandBytes(r);
-    }
+    if (sk.size() != SecretKeySize(ps)) return false;
     // M' = 0x00 (pure) || len(ctx) || ctx
     const size_t ctxlen{sizeof(MLDSA_CONTEXT) - 1};
     std::vector<unsigned char> pre(2 + ctxlen);
@@ -121,9 +110,8 @@ bool Sign(ParamSet ps, const SecretKey& sk, const uint256& msg, std::vector<unsi
     std::memcpy(pre.data() + 2, MLDSA_CONTEXT, ctxlen);
     sig_out.assign(SigSize(ps), 0);
     const int ret{is44
-        ? mldsa44_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), r.data(), sk.data(), 0)
-        : mldsa87_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), r.data(), sk.data(), 0)};
-    memory_cleanse(r.data(), r.size());
+        ? mldsa44_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd.data(), sk.data(), 0)
+        : mldsa87_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd.data(), sk.data(), 0)};
     if (ret != 0) sig_out.clear();
     return ret == 0;
 }

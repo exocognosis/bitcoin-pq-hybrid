@@ -5,7 +5,6 @@
 #ifndef BITCOIN_CRYPTO_MLDSA_H
 #define BITCOIN_CRYPTO_MLDSA_H
 
-#include <support/allocators/secure.h>
 #include <uint256.h>
 
 #include <cstddef>
@@ -47,17 +46,18 @@ bool VerifyWithContext(ParamSet ps, std::span<const unsigned char> pubkey, std::
 bool SignForTest(ParamSet ps, std::span<const unsigned char, 32> seed, const uint256& msg,
                  std::vector<unsigned char>& sig_out, std::vector<unsigned char>& pk_out);
 
-/** ML-DSA secret key bytes (FIPS 204 skEncode); locked, non-swappable memory, cleansed on free. */
-using SecretKey = std::vector<unsigned char, secure_allocator<unsigned char>>;
+size_t SecretKeySize(ParamSet ps);
 
-/** FIPS 204 ML-DSA.KeyGen_internal(xi). Returns false on failure. */
-bool KeyGenFromSeed(ParamSet ps, std::span<const unsigned char, 32> xi, std::vector<unsigned char>& pk_out, SecretKey& sk_out);
+/** FIPS 204 ML-DSA.KeyGen_internal(xi). sk_out must be exactly SecretKeySize(ps) bytes (caller owns its
+ *  memory and cleansing). pk_out is resized. Returns false on size mismatch or failure. */
+bool KeyGenFromSeed(ParamSet ps, std::span<const unsigned char, 32> xi, std::vector<unsigned char>& pk_out,
+                    std::span<unsigned char> sk_out);
 
-/** Pure ML-DSA signature of a 32-byte message with context MLDSA_CONTEXT. rnd == nullopt gives the hedged
- *  variant with 32 bytes from GetStrongRandBytes; a supplied rnd (all zero = FIPS deterministic variant) makes
- *  signing deterministic. Returns false on wrong secret key size or failure. */
-bool Sign(ParamSet ps, const SecretKey& sk, const uint256& msg, std::vector<unsigned char>& sig_out,
-          std::optional<std::array<unsigned char, 32>> rnd = std::nullopt);
+/** Pure ML-DSA signature of a 32-byte message with context MLDSA_CONTEXT and caller-supplied 32-byte rnd
+ *  (all zero = FIPS 204 deterministic variant; fresh random bytes = hedged). Returns false on wrong secret
+ *  key size or failure. */
+bool Sign(ParamSet ps, std::span<const unsigned char> sk, const uint256& msg, std::span<const unsigned char, 32> rnd,
+          std::vector<unsigned char>& sig_out);
 
 } // namespace mldsa
 

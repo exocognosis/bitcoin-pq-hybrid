@@ -6,6 +6,7 @@
 #define BITCOIN_KEY_MLDSA_H
 
 #include <crypto/mldsa.h>
+#include <support/allocators/secure.h>
 #include <uint256.h>
 
 #include <array>
@@ -14,6 +15,9 @@
 #include <vector>
 
 class CKey;
+
+/** ML-DSA secret key bytes; locked, non-swappable memory, cleansed on free. */
+using MLDSASecretKey = std::vector<unsigned char, secure_allocator<unsigned char>>;
 
 /** Provisional BIP32 purpose for ML-DSA keys (spec 5.5): m/9360'/... Every step is hardened. */
 static constexpr uint32_t MLDSA_BIP32_PURPOSE{9360};
@@ -29,7 +33,7 @@ class CMLDSAKey
 {
     mldsa::ParamSet m_ps{mldsa::ParamSet::MLDSA44};
     std::vector<unsigned char> m_pk;
-    mldsa::SecretKey m_sk;
+    MLDSASecretKey m_sk;
 
     CMLDSAKey() = default;
 

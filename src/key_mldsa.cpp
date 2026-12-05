@@ -6,6 +6,7 @@
 
 #include <hash.h>
 #include <key.h>
+#include <random.h>
 #include <support/cleanse.h>
 
 #include <cassert>
@@ -29,9 +30,10 @@ std::optional<CMLDSAKey> CMLDSAKey::FromBIP32(const CKey& hardened_child, mldsa:
     uint256 xi{DeriveMLDSASeed(hardened_child, ps)};
     CMLDSAKey key;
     key.m_ps = ps;
+    key.m_sk.assign(mldsa::SecretKeySize(ps), 0);
     const bool ok{mldsa::KeyGenFromSeed(ps, std::span<const unsigned char, 32>{xi.begin(), 32}, key.m_pk, key.m_sk)};
     memory_cleanse(xi.begin(), xi.size());
-    if (!ok) return std::nullopt;
+    if (!ok) return std::nullopt; // key's destructor cleanses m_sk
     return key;
 }
 
@@ -65,5 +67,13 @@ void CMLDSAKey::Wipe()
 bool CMLDSAKey::Sign(const uint256& msg, std::vector<unsigned char>& sig, std::optional<std::array<unsigned char, 32>> rnd) const
 {
     if (m_sk.empty()) return false;
-    return mldsa::Sign(m_ps, m_sk, msg, sig, rnd);
+    std::array<unsigned char, 32> r;
+    if (rnd) {
+        r = *rnd;
+    } else {
+        GetStrongRandBytes(r); // hedged
+    }
+    const bool ok{mldsa::Sign(m_ps, m_sk, msg, r, sig)};
+    memory_cleanse(r.data(), r.size());
+    return ok;
 }
