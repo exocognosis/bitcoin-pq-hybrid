@@ -44,7 +44,11 @@ DELAY = 10
 R12_ERROR = "P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active"
 SEED_RECORD = "walletdescriptormldsaseed"
 CSEED_RECORD = "walletdescriptorcmldsaseed"
-EC_PATH = "86h/1h/0h/0"
+ACCOUNT = "86h/1h/0h"
+EC_PATH = f"{ACCOUNT}/0"
+ROOT_A_ERROR = "ec keys must not use the mldsa root key; use an account-level key"
+ROOT_B_ERROR = "this wallet exposes the ML-DSA root key; use a blank wallet"
+NO_ROOT_ERROR = "ML-DSA private keys cannot be exported in descriptor form; use backupwallet"
 PQ_PATH = {"44": "9360h/0h/0h", "87": "9360h/1h/0h"}
 
 
@@ -54,6 +58,17 @@ def xprv(tag):
 
 def ec_xonly(root, index):
     return root.derive_path(f"{EC_PATH}/{index}").key.get_pubkey().get_bytes()[1:]
+
+
+def ec_key(root, index="0", private=True):
+    """Account-level EC key [fp/86h/1h/0h]xprv/0/index: never the master the ML-DSA keys derive from (R13)."""
+    acct = root.derive_path(ACCOUNT)
+    key = acct.to_string() if private else acct.pubkey().to_string()
+    return f"[{root._fingerprint().hex()}/{ACCOUNT}]{key}/0/{index}"
+
+
+def dump_checksum(lines):
+    return hashlib.sha256(hashlib.sha256("".join(lines).encode()).digest()).hexdigest()
 
 
 def pq_keys(desc):
@@ -82,14 +97,13 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
     # ---- descriptor helpers ----
 
     def pair(self, root, pq, index="0", private=True):
-        """'EC,mldsaNN(PQ)' for one key pair; the public form comes from getdescriptorinfo."""
-        s = f"{root.to_string()}/{EC_PATH}/{index},mldsa{pq}({root.to_string()}/{PQ_PATH[pq]})"
-        if private:
-            return s
-        pub = self.nodes[0].getdescriptorinfo(f"mr(hybrid({s}))")["descriptor"]
-        pq_pub = re.search(r"mldsa(?:44|87)\([^)]*\)", pub).group(0)
-        account = root.derive_path(EC_PATH.rsplit("/", 1)[0])
-        return f"[{root._fingerprint().hex()}/{EC_PATH.rsplit('/', 1)[0]}]{account.pubkey().to_string()}/0/{index},{pq_pub}"
+        """'EC,mldsaNN(PQ)' for one key pair (account-level EC key, ML-DSA key from the master); the public ML-DSA
+        key comes from getdescriptorinfo."""
+        pq_s = f"mldsa{pq}({root.to_string()}/{PQ_PATH[pq]})"
+        if not private:
+            pub = self.nodes[0].getdescriptorinfo(f"mr(hybrid({ec_key(root, index)},{pq_s}))")["descriptor"]
+            pq_s = re.search(r"mldsa(?:44|87)\([^)]*\)", pub).group(0)
+        return f"{ec_key(root, index, private)},{pq_s}"
 
     def import_mr(self, wallet, desc, **kwargs):
         req = {"desc": descsum_create(desc), "timestamp": "now"}
@@ -115,8 +129,9 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         self.gen(1)
         return {"txid": txid, "vout": vout}
 
-    def check_spend(self, tx_hex, fee, label, fee_rate=FEE_RATE):
-        """Every P2MR input reveals a depth-1 leaf; the fee rate is at least the requested one."""
+    def check_spend(self, tx_hex, fee, label, fee_rate=FEE_RATE, largest_leaf=False):
+        """Every P2MR input reveals a depth-1 leaf; the fee rate is at least the requested one and at most 0.05 sat/vB
+        above it (2x for spends the wallet sizes for a larger leaf or quorum than the one used, R6)."""
         node = self.nodes[0]
         dec = node.decoderawtransaction(tx_hex)
         n_p2mr = 0
@@ -132,25 +147,26 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
                       f"rate={rate:.3f} sat/vB (requested {fee_rate})")
         self.fee_log.append((label, dec["vsize"], fee_sat, rate))
         assert_greater_than_or_equal(rate, fee_rate)
+        assert_greater_than_or_equal(2 * fee_rate if largest_leaf else fee_rate + Decimal("0.05"), rate)
         return dec
 
-    def send_and_check(self, wallet, label, inputs=None, amount=Decimal("0.3")):
+    def send_and_check(self, wallet, label, inputs=None, amount=Decimal("0.3"), largest_leaf=False):
         opts = {"fee_rate": FEE_RATE}
         if inputs is not None:
             opts.update(inputs=inputs, add_inputs=False)
         res = wallet.send(outputs=[{self.funder.getnewaddress(): amount}], **opts)
         assert res["complete"], res
         tx = wallet.gettransaction(res["txid"])
-        self.check_spend(tx["hex"], -tx["fee"], label)
+        self.check_spend(tx["hex"], -tx["fee"], label, largest_leaf=largest_leaf)
         self.gen(1)
         assert_equal(wallet.gettransaction(res["txid"])["confirmations"], 1)
         return res["txid"]
 
-    def finalize_and_broadcast(self, psbt, label):
+    def finalize_and_broadcast(self, psbt, label, largest_leaf=False):
         fin = self.nodes[0].finalizepsbt(psbt)
         assert fin["complete"], fin
         fee = self.nodes[0].decodepsbt(psbt)["fee"]
-        self.check_spend(fin["hex"], fee, label)
+        self.check_spend(fin["hex"], fee, label, largest_leaf=largest_leaf)
         txid = self.nodes[0].sendrawtransaction(fin["hex"])
         self.gen(1)
         return txid
@@ -167,6 +183,8 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         self.test_hsm()
         self.test_bumpfee()
         self.test_reload()
+        self.test_export_import()
+        self.test_root_protection()
         self.test_encryption()
         self.test_activation_gate()
         self.log.info("Fee summary: " + "; ".join(f"{l} {v}vB {f}sat {r:.2f}" for l, v, f, r in self.fee_log))
@@ -256,7 +274,7 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         assert not node.finalizepsbt(pa["psbt"])["complete"]
         pab = b.walletprocesspsbt(pa["psbt"])
         assert pab["complete"]
-        self.finalize_and_broadcast(pab["psbt"], "T2 2-of-3 (A+B)")
+        self.finalize_and_broadcast(pab["psbt"], "T2 2-of-3 (A+B)", largest_leaf=True)
 
         self.log.info("  parallel: A and C sign separately, combinepsbt, finalize")
         utxo = self.fund(addr)
@@ -286,7 +304,7 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         assert_equal(self.spk_of(addr), expect.scriptPubKey.hex())
 
         utxo = self.fund(addr)
-        self.send_and_check(wp, "T3 primary", inputs=[utxo])
+        self.send_and_check(wp, "T3 primary", inputs=[utxo], largest_leaf=True)
 
         utxo = self.fund(addr)
         outputs = [{self.funder.getnewaddress(): Decimal("0.5")}]
@@ -328,9 +346,8 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         node.createwallet("hsm_watch", disable_private_keys=True)
         node.createwallet("hsm_ec")
         watch, ecw = node.get_wallet_rpc("hsm_watch"), node.get_wallet_rpc("hsm_ec")
-        ec_pub = self.pair(ec_root, "44", private=False).split(",")[0]
-        pub = self.import_mr(watch, f"mr(hybrid({ec_pub},{pq}))")
-        assert_equal(self.import_mr(ecw, f"mr(hybrid({ec_root.to_string()}/{EC_PATH}/0,{pq}))"), pub)
+        pub = self.import_mr(watch, f"mr(hybrid({ec_key(ec_root, private=False)},{pq}))")
+        assert_equal(self.import_mr(ecw, f"mr(hybrid({ec_key(ec_root)},{pq}))"), pub)
         info = t1_tree(ec_xonly(ec_root, 0), pq_pk)
         addr = node.deriveaddresses(pub)[0]
         assert_equal(self.spk_of(addr), info.scriptPubKey.hex())
@@ -377,15 +394,95 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         for pq in ["44", "87"]:
             name = f"t1_{pq}"
             root = xprv(f"t1-{pq}")
+            addr = node.deriveaddresses(self.mr_desc(node.get_wallet_rpc(name)))[0]
             node.unloadwallet(name)
+            # Load while the mempool holds a payment to the mr() address (mempool sync runs under wallet locks).
+            txid = self.funder.sendtoaddress(addr, 1)
             node.loadwallet(name)
             w = node.get_wallet_rpc(name)
+            assert txid in [u["txid"] for u in w.listunspent(minconf=0)]
+            # The private form is rebuilt from the seed record: exactly the imported xprv form of the ML-DSA key.
             priv = self.mr_desc(w, private=True)
-            # After reload only xi is stored: the ML-DSA key is shown in public form, the EC key as xprv.
-            assert root.to_string() in priv
-            assert f"mldsa{pq}([{root._fingerprint().hex()}/{PQ_PATH[pq]}]" in priv
-            utxo = self.fund(node.deriveaddresses(self.mr_desc(w))[0])
-            self.send_and_check(w, f"T1-{pq} after reload", inputs=[utxo])
+            assert f"mldsa{pq}({root.to_string()}/{PQ_PATH[pq]})" in priv
+            assert root.derive_path(ACCOUNT).to_string() in priv
+            self.gen(1)
+            vout = [u["vout"] for u in w.listunspent() if u["txid"] == txid][0]
+            self.send_and_check(w, f"T1-{pq} after reload", inputs=[{"txid": txid, "vout": vout}])
+
+    def test_export_import(self):
+        self.log.info("Backup: listdescriptors private after reload imports into a blank wallet that can spend")
+        node = self.nodes[0]
+        src = node.get_wallet_rpc("t1_87")
+        priv = self.mr_desc(src, private=True)
+        node.createwallet("t1_87_copy", blank=True)
+        copy = node.get_wallet_rpc("t1_87_copy")
+        utxo = self.fund(node.deriveaddresses(self.mr_desc(src))[0])
+        res = copy.importdescriptors([{"desc": priv, "timestamp": 0}])[0]
+        assert res["success"], res
+        # Only for change: a blank wallet has no active descriptors.
+        change = {"desc": descsum_create(f"tr({ec_key(xprv('copy-change'), '*')})"), "timestamp": "now", "active": True, "internal": True}
+        assert copy.importdescriptors([change])[0]["success"]
+        assert_equal(self.mr_desc(copy, private=True), priv)
+        self.send_and_check(copy, "T1-87 from exported descriptor", inputs=[utxo])
+
+        if not self.is_wallet_tool_compiled():
+            return
+        self.log.info("  a seed record without its root refuses private export")
+        node.unloadwallet("t1_44")
+        dumpfile = node.datadir_path / "t1_44_full.dump"
+        self.run_wallet_tool("t1_44", f"-dumpfile={dumpfile}", "dump")
+        node.loadwallet("t1_44")
+        lines = [line + "\n" for line in dumpfile.read_text().splitlines()]
+        prefix = ser_string(SEED_RECORD.encode()).hex()
+        out = []
+        for line in lines[:-1]:  # the last line is the checksum
+            key, value = line.rstrip("\n").split(",")
+            if key.startswith(prefix):
+                value = value[:2] + "20" + value[4:4 + 64]  # param byte, then only the 32-byte seed
+            out.append(f"{key},{value}\n")
+        out.append(f"checksum,{dump_checksum(out)}\n")
+        edited = node.datadir_path / "t1_44_noroot.dump"
+        edited.write_text("".join(out))
+        self.run_wallet_tool("t1_44_noroot", f"-dumpfile={edited}", "createfromdump")
+        node.loadwallet("t1_44_noroot")
+        w = node.get_wallet_rpc("t1_44_noroot")
+        assert_raises_rpc_error(-4, NO_ROOT_ERROR, w.listdescriptors, True)
+        w.listdescriptors()
+        utxo = self.fund(node.deriveaddresses(self.mr_desc(w))[0])
+        self.send_and_check(w, "T1-44 seed without root", inputs=[utxo])
+
+    def test_root_protection(self):
+        self.log.info("R13: ML-DSA root xpubs never reach the stored descriptors")
+        node = self.nodes[0]
+        root = xprv("r13")
+        node.createwallet("r13_a", blank=True)
+        w = node.get_wallet_rpc("r13_a")
+        req = {"desc": descsum_create(f"mr(hybrid({root.to_string()}/{EC_PATH}/0,mldsa44({root.to_string()}/9360h/0h/0h)))"), "timestamp": "now"}
+        res = w.importdescriptors([req])[0]
+        assert not res["success"]
+        assert_equal(res["error"]["message"], ROOT_A_ERROR)
+
+        # A default wallet stores its master xpub: an ML-DSA key from that master is refused there.
+        master = re.search(r"tprv[1-9A-HJ-NP-Za-km-z]+", [d["desc"] for d in self.funder.listdescriptors(True)["descriptors"]
+                                                         if d["desc"].startswith("pkh(")][0]).group(0)
+        desc = f"mr(hybrid({ec_key(root)},mldsa44({master}/9360h/0h/0h)))"
+        res = self.funder.importdescriptors([{"desc": descsum_create(desc), "timestamp": "now"}])[0]
+        assert not res["success"]
+        assert_equal(res["error"]["message"], ROOT_B_ERROR)
+        # A blank wallet accepts it, and from then on refuses descriptors that would store that master's xpub.
+        self.import_mr(w, desc)
+        res = w.importdescriptors([{"desc": descsum_create(f"tr({master}/86h/1h/0h/1/*)"), "timestamp": "now"}])[0]
+        assert_equal(res["error"]["message"], ROOT_B_ERROR)
+        assert w.importdescriptors([{"desc": descsum_create(f"tr({ec_key(root, '*')})"), "timestamp": "now"}])[0]["success"]
+        node.unloadwallet("r13_a")
+        node.loadwallet("r13_a")
+        res = w.importdescriptors([{"desc": descsum_create(f"wpkh({master}/84h/1h/0h/0/*)"), "timestamp": "now"}])[0]
+        assert_equal(res["error"]["message"], ROOT_B_ERROR)
+
+    def run_wallet_tool(self, name, *args):
+        node = self.nodes[0]
+        base = [f"-datadir={node.datadir_path}", f"-chain={self.chain}", f"-wallet={name}"]
+        subprocess.run(self.get_binaries().wallet_argv() + base + list(args), check=True, capture_output=True)
 
     def dump_records(self, name):
         """Record keys (hex) of an unloaded wallet, via bitcoin-wallet dump."""
@@ -484,10 +581,15 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         assert_equal(res["errors"][0]["error"], R12_ERROR)
         psbt = wr.walletcreatefundedpsbt(inputs=[{"txid": txid, "vout": vout}], outputs=[{late_funder.getnewaddress(): Decimal("0.5")}],
                                          options={"add_inputs": False})["psbt"]
-        res = wr.walletprocesspsbt(psbt)
-        assert not res["complete"]
-        dec = late.decodepsbt(res["psbt"])["inputs"][0]
+        assert_raises_rpc_error(-4, R12_ERROR, wr.walletprocesspsbt, psbt)
+        dec = late.decodepsbt(wr.walletprocesspsbt(psbt, sign=False)["psbt"])["inputs"][0]
         assert "mldsa_script_sigs" not in dec and "taproot_script_path_sigs" not in dec
+        # Not available for coin selection either.
+        assert_equal([u for u in wr.listunspent() if u["txid"] == txid], [])
+        assert_raises_rpc_error(-4, "Insufficient funds", wr.send, outputs=[{late_funder.getnewaddress(): Decimal("0.5")}])
+        # Any descriptor producing P2MR outputs is refused (here addr() of a P2MR address).
+        res = w.importdescriptors([{"desc": descsum_create(f"addr({addr})"), "timestamp": "now"}])[0]
+        assert_equal(res["error"]["message"], R12_ERROR)
 
 
 if __name__ == '__main__':

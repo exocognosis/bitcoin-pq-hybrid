@@ -165,10 +165,6 @@ static UniValue ProcessDescriptorImport(CWallet& wallet, const UniValue& data, c
         if (parsed_descs.empty()) {
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, error);
         }
-        // Before activation P2MR outputs are anyone-can-spend: never hand out mr() addresses then.
-        if (parsed_descs.at(0)->ToString().starts_with("mr(") && !wallet.IsMLDSAHybridActive()) {
-            throw JSONRPCError(RPC_WALLET_ERROR, P2MR_HYBRID_INACTIVE_ERROR);
-        }
         std::optional<bool> internal;
         if (data.exists("internal")) {
             if (parsed_descs.size() > 1) {
@@ -248,6 +244,14 @@ static UniValue ProcessDescriptorImport(CWallet& wallet, const UniValue& data, c
             if (!parsed_desc->Expand(0, keys, scripts, expand_keys)) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Cannot expand descriptor. Probably because of hardened derivations without private keys provided");
             }
+            // Before activation P2MR outputs are anyone-can-spend: never track P2MR outputs then (any descriptor type).
+            if (!wallet.IsMLDSAHybridActive() && std::ranges::any_of(scripts, [](const CScript& s) { return s.IsPayToMerkleRoot(); })) {
+                throw JSONRPCError(RPC_WALLET_ERROR, P2MR_HYBRID_INACTIVE_ERROR);
+            }
+            // R13: never store an xpub a quantum attacker could turn into an ML-DSA seed.
+            if (auto exposure{wallet.CheckMLDSARootExposure(*parsed_desc)}; !exposure) {
+                throw JSONRPCError(RPC_WALLET_ERROR, util::ErrorString(exposure).original);
+            }
 
             for (const auto& w : parsed_desc->Warnings()) {
                warnings.push_back(w);
@@ -285,11 +289,20 @@ static UniValue ProcessDescriptorImport(CWallet& wallet, const UniValue& data, c
 
             WalletDescriptor w_desc(std::move(parsed_desc), timestamp, range_start, range_end, next_index);
 
-            // Add descriptor to the wallet
-            auto spk_manager_res = wallet.AddWalletDescriptor(w_desc, keys, label, desc_internal);
+            // Add descriptor to the wallet (a failure to store ML-DSA seeds throws; report it for this request only)
+            auto spk_manager_res{[&]() EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet) {
+                try {
+                    return wallet.AddWalletDescriptor(w_desc, keys, label, desc_internal);
+                } catch (const std::runtime_error& e) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Could not add descriptor '%s': %s", descriptor, e.what()));
+                }
+            }()};
 
             if (!spk_manager_res) {
                 throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Could not add descriptor '%s': %s", descriptor, util::ErrorString(spk_manager_res).original));
+            }
+            if (!wallet.AddMLDSAProtectedRoots(*w_desc.descriptor)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Error: Unable to write the ML-DSA protected roots");
             }
 
             auto& spk_manager = spk_manager_res.value().get();

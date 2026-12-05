@@ -427,6 +427,10 @@ CoinsResult AvailableCoins(const CWallet& wallet,
         if (output.nValue < params.min_amount || output.nValue > params.max_amount)
             continue;
 
+        // Before MLDSA_HYBRID is active P2MR outputs are anyone-can-spend and never signed (R12): not available.
+        if (output.scriptPubKey.IsPayToMerkleRoot() && !wallet.IsMLDSAHybridActive())
+            continue;
+
         // Skip manually selected coins (the caller can fetch them directly)
         if (coinControl && coinControl->HasSelected() && coinControl->IsSelected(outpoint))
             continue;

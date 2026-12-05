@@ -682,6 +682,7 @@ void CWallet::SetLastBlockProcessedInMem(int block_height, uint256 block_hash)
 
     m_last_block_processed = block_hash;
     m_last_block_processed_height = block_height;
+    m_mldsa_hybrid_active = m_mldsa_hybrid_height && block_height + 1 >= *m_mldsa_hybrid_height;
 }
 
 void CWallet::SetLastBlockProcessed(int block_height, uint256 block_hash)
@@ -3245,6 +3246,7 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
     // allow setting the chain if it hasn't been set already but prevent changing it
     assert(!walletInstance->m_chain || walletInstance->m_chain == &chain);
     walletInstance->m_chain = &chain;
+    walletInstance->m_mldsa_hybrid_height = chain.getMLDSAHybridHeight();
 
     // Unless allowed, ensure wallet files are not reused across chains:
     if (!gArgs.GetBoolArg("-walletcrosschain", DEFAULT_WALLETCROSSCHAIN)) {
@@ -3630,6 +3632,65 @@ void CWallet::ConnectScriptPubKeyManNotifiers()
             MaybeUpdateBirthTime(time);
         });
     }
+}
+
+util::Result<void> CWallet::CheckMLDSARootExposure(const Descriptor& desc) const
+{
+    AssertLockHeld(cs_wallet);
+    const auto exposes{[&](const std::set<CExtPubKey>& ext_pubs, const std::vector<MLDSAKeyInfo>& pqs) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+        for (const auto& ext : ext_pubs) {
+            const CKeyID id{ext.pubkey.GetID()};
+            if (m_mldsa_protected_roots.contains(std::vector<unsigned char>(id.begin(), id.end()))) return true;
+            if (ext.nDepth == 0 && m_mldsa_protected_roots.contains(std::vector<unsigned char>(id.begin(), id.begin() + 4))) return true;
+            for (const auto& pq : pqs) {
+                if (ExtKeyExposesMLDSARoot(ext, pq)) return true;
+            }
+        }
+        return false;
+    }};
+    std::set<CPubKey> pubkeys;
+    std::set<CExtPubKey> ext_pubs;
+    desc.GetPubKeys(pubkeys, ext_pubs);
+    std::vector<MLDSAKeyInfo> pqs;
+    desc.GetMLDSAKeys(pqs);
+    bool exposed{exposes(ext_pubs, pqs)};
+    if (!exposed && !pqs.empty()) {
+        for (const auto& spkm : GetAllScriptPubKeyMans()) {
+            const auto* desc_spkm{dynamic_cast<const DescriptorScriptPubKeyMan*>(spkm)};
+            if (!desc_spkm) continue;
+            std::set<CPubKey> stored_pubkeys;
+            std::set<CExtPubKey> stored_ext_pubs;
+            WITH_LOCK(desc_spkm->cs_desc_man, desc_spkm->GetWalletDescriptor().descriptor->GetPubKeys(stored_pubkeys, stored_ext_pubs));
+            if (exposes(stored_ext_pubs, pqs)) {
+                exposed = true;
+                break;
+            }
+        }
+    }
+    if (exposed) return util::Error{Untranslated("this wallet exposes the ML-DSA root key; use a blank wallet")};
+    return {};
+}
+
+bool CWallet::AddMLDSAProtectedRoots(const Descriptor& desc)
+{
+    AssertLockHeld(cs_wallet);
+    std::vector<MLDSAKeyInfo> pqs;
+    desc.GetMLDSAKeys(pqs);
+    WalletBatch batch(GetDatabase());
+    for (const auto& pq : pqs) {
+        std::vector<std::vector<unsigned char>> ids;
+        if (pq.root) {
+            const CKeyID id{pq.root->root.pubkey.GetID()};
+            ids.emplace_back(id.begin(), id.end());
+        }
+        if (pq.origin) ids.emplace_back(pq.origin->fingerprint.begin(), pq.origin->fingerprint.end());
+        for (auto& id : ids) {
+            if (m_mldsa_protected_roots.contains(id)) continue;
+            if (!batch.WriteMLDSAProtectedRoot(id)) return false;
+            m_mldsa_protected_roots.insert(std::move(id));
+        }
+    }
+    return true;
 }
 
 void CWallet::LoadDescriptorScriptPubKeyMan(uint256 id, WalletDescriptor& desc, const KeyMap& keys, const CryptedKeyMap& ckeys)

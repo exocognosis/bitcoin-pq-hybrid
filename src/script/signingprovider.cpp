@@ -139,6 +139,10 @@ bool FlatSigningProvider::GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq
 {
     return LookupHelper(mldsa_origins, pq_pk, info);
 }
+bool FlatSigningProvider::GetMLDSAKeyRoot(const uint256& pq_pk_hash, MLDSAKeyRoot& root) const
+{
+    return LookupHelper(mldsa_roots, pq_pk_hash, root);
+}
 
 std::vector<CPubKey> FlatSigningProvider::GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const
 {
@@ -188,6 +192,7 @@ FlatSigningProvider& FlatSigningProvider::Merge(FlatSigningProvider&& b)
     }
     mldsa_keys.merge(b.mldsa_keys);
     mldsa_origins.merge(b.mldsa_origins);
+    mldsa_roots.merge(b.mldsa_roots);
     // We shouldn't be merging 2 different sessions, just overwrite with b's sessions.
     if (!musig2_secnonces) musig2_secnonces = b.musig2_secnonces;
     return *this;

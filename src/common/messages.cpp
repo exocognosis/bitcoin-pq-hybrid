@@ -113,6 +113,8 @@ bilingual_str PSBTErrorString(PSBTError err)
             return Untranslated("The transaction cannot be valid");
         case PSBTError::P2MR_SIGHASH:
             return Untranslated("P2MR inputs require SIGHASH_DEFAULT");
+        case PSBTError::P2MR_INACTIVE:
+            return Untranslated("P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active");
     } // no default case, so the compiler can warn about missing cases
     assert(false);
 }

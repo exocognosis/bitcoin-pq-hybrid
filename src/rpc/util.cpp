@@ -390,6 +390,8 @@ RPCErrorCode RPCErrorFromPSBTError(PSBTError err)
             return RPC_DESERIALIZATION_ERROR;
         case PSBTError::P2MR_SIGHASH:
             return RPC_INVALID_PARAMETER;
+        case PSBTError::P2MR_INACTIVE:
+            return RPC_WALLET_ERROR;
         default: break;
     }
     return RPC_TRANSACTION_ERROR;

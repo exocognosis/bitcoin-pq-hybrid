@@ -87,6 +87,7 @@ extern const std::string WALLETDESCRIPTORCKEY;
 extern const std::string WALLETDESCRIPTORKEY;
 extern const std::string WALLETDESCRIPTORCMLDSASEED;
 extern const std::string WALLETDESCRIPTORMLDSASEED;
+extern const std::string MLDSAPROTECTEDROOT;
 extern const std::string WATCHMETA;
 extern const std::string WATCHS;
 
@@ -260,6 +261,8 @@ public:
     bool WriteDescriptorMLDSASeed(const uint256& desc_id, const uint256& pk_hash, uint8_t param, std::span<const unsigned char> seed);
     //! Encrypted variant; erases the plaintext record.
     bool WriteCryptedDescriptorMLDSASeed(const uint256& desc_id, const uint256& pk_hash, uint8_t param, const std::vector<unsigned char>& secret);
+    //! R13 protected ML-DSA root: a 20-byte root key ID or a 4-byte master fingerprint (no key material).
+    bool WriteMLDSAProtectedRoot(const std::vector<unsigned char>& id);
     bool WriteDescriptor(const uint256& desc_id, const WalletDescriptor& descriptor);
     bool WriteDescriptorDerivedCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index);
     bool WriteDescriptorParentCache(const CExtPubKey& xpub, const uint256& desc_id, uint32_t key_exp_index);

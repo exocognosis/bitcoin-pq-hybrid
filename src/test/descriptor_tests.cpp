@@ -1447,6 +1447,19 @@ const std::string MR_EC{"a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac
 std::string AddChecksum(const std::string& desc) { return desc + "#" + GetDescriptorChecksum(desc); }
 std::string MrXpub(const std::string& xprv) { return EncodeExtPubKey(DecodeExtKey(xprv).Neuter()); }
 std::string PqHex(size_t size, unsigned char fill = 0x33) { return HexStr(std::vector<unsigned char>(size, fill)); }
+//! The extended key at xprv/path (neutered unless priv).
+std::string MrChild(const std::string& xprv, const std::vector<uint32_t>& path, bool priv = false)
+{
+    CExtKey k{DecodeExtKey(xprv)};
+    for (uint32_t step : path) BOOST_REQUIRE(k.Derive(k, step));
+    return priv ? EncodeExtKey(k) : EncodeExtPubKey(k.Neuter());
+}
+//! An account-level EC key below xprv, with its origin: EC keys in mr() must not be the ML-DSA root (R13).
+std::string MrAcct(const std::string& xprv, bool priv = true)
+{
+    const CKeyID id{DecodeExtKey(xprv).key.GetPubKey().GetID()};
+    return "[" + HexStr(std::span{id}.first(4)) + "/86h/0h/0h]" + MrChild(xprv, {0x80000056U, 0x80000000U, 0x80000000U}, priv);
+}
 
 //! The ML-DSA public key derived from xprv/path (all hardened) and its origin string.
 std::vector<unsigned char> MrPqPub(const std::string& xprv, const std::vector<uint32_t>& path, mldsa::ParamSet ps)
@@ -1630,7 +1643,7 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_t2_t3)
     const std::string fp{MrFingerprint(MR_XPRV)};
     const std::string fp2{MrFingerprint(MR_XPRV2)};
     // T2 2-of-2 with both private keys: round trip and sign.
-    const std::string t2_prv{"mr(hybrid_multi(2,hk(" + MR_XPRV + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)),hk(" + MR_XPRV2 + "/0/*,mldsa87(" + MR_XPRV2 + "/9360h/1h))))"};
+    const std::string t2_prv{"mr(hybrid_multi(2,hk(" + MrAcct(MR_XPRV) + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)),hk(" + MrAcct(MR_XPRV2) + "/0/*,mldsa87(" + MR_XPRV2 + "/9360h/1h))))"};
     FlatSigningProvider keys;
     auto t2 = MrParse(t2_prv, keys);
     std::string s;
@@ -1639,7 +1652,7 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_t2_t3)
     const auto pq_a{MrPqPub(MR_XPRV, {9360 | 0x80000000U, 0x80000000U}, mldsa::ParamSet::MLDSA44)};
     const auto pq_b{MrPqPub(MR_XPRV2, {9360 | 0x80000000U, 1 | 0x80000000U}, mldsa::ParamSet::MLDSA87)};
     BOOST_CHECK_EQUAL(pq_b.size(), mldsa::MLDSA87_PUBKEY_SIZE);
-    const std::string t2_pub{"mr(hybrid_multi(2,hk(" + MrXpub(MR_XPRV) + "/0/*,mldsa44([" + fp + "/9360h/0h]" + HexStr(pq_a) + ")),hk(" + MrXpub(MR_XPRV2) + "/0/*,mldsa87([" + fp2 + "/9360h/1h]" + HexStr(pq_b) + "))))"};
+    const std::string t2_pub{"mr(hybrid_multi(2,hk(" + MrAcct(MR_XPRV, false) + "/0/*,mldsa44([" + fp + "/9360h/0h]" + HexStr(pq_a) + ")),hk(" + MrAcct(MR_XPRV2, false) + "/0/*,mldsa87([" + fp2 + "/9360h/1h]" + HexStr(pq_b) + "))))"};
     BOOST_CHECK_EQUAL(t2->ToString(), AddChecksum(t2_pub));
     {
         FlatSigningProvider out;
@@ -1682,7 +1695,7 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_t2_t3)
     BOOST_CHECK(MrExpand(*MrParse(inferred->ToString(), k4), 0, k4, o4) == spk3);
 
     // T3 with private keys: the recovery leaf signs once the delay has passed.
-    const std::string t3_prv{"mr({hybrid(" + MR_XPRV + "/0/*,mldsa44(" + MR_XPRV + "/9360h/2h)),delayed(144,hybrid(" + MR_XPRV2 + "/0/*,mldsa87(" + MR_XPRV2 + "/9360h/3h)))})"};
+    const std::string t3_prv{"mr({hybrid(" + MrAcct(MR_XPRV) + "/0/*,mldsa44(" + MR_XPRV + "/9360h/2h)),delayed(144,hybrid(" + MrAcct(MR_XPRV2) + "/0/*,mldsa87(" + MR_XPRV2 + "/9360h/3h)))})"};
     FlatSigningProvider k5;
     auto t3p = MrParse(t3_prv, k5);
     BOOST_CHECK(t3p->ToPrivateString(k5, s));
@@ -1753,14 +1766,14 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_errors)
 BOOST_AUTO_TEST_CASE(mr_descriptor_max_satisfaction)
 {
     const std::string pq44{PqHex(mldsa::MLDSA44_PUBKEY_SIZE, 0x51)};
-    const std::string xpub{MrXpub(MR_XPRV2)};
+    const std::string xpub{MrAcct(MR_XPRV2, /*priv=*/false)};
     // (descriptor, sequence): the real signed witness must equal the estimate (fixed-size signatures).
     const std::vector<std::pair<std::string, uint32_t>> cases{
-        {"mr(hybrid(" + MR_XPRV + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", CTxIn::SEQUENCE_FINAL},
-        {"mr(hybrid(" + MR_XPRV + "/0/*,mldsa87(" + MR_XPRV + "/9360h/1h)))", CTxIn::SEQUENCE_FINAL},
-        {"mr(hybrid_multi(2,hk(" + MR_XPRV + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)),hk(" + MR_XPRV + "/1/*,mldsa44(" + MR_XPRV + "/9360h/1h)),hk(" + MR_XPRV2 + "/0/*,mldsa44(" + MR_XPRV2 + "/9360h/0h))))", CTxIn::SEQUENCE_FINAL},
+        {"mr(hybrid(" + MrAcct(MR_XPRV) + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", CTxIn::SEQUENCE_FINAL},
+        {"mr(hybrid(" + MrAcct(MR_XPRV) + "/0/*,mldsa87(" + MR_XPRV + "/9360h/1h)))", CTxIn::SEQUENCE_FINAL},
+        {"mr(hybrid_multi(2,hk(" + MrAcct(MR_XPRV) + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)),hk(" + MrAcct(MR_XPRV) + "/1/*,mldsa44(" + MR_XPRV + "/9360h/1h)),hk(" + MrAcct(MR_XPRV2) + "/0/*,mldsa44(" + MR_XPRV2 + "/9360h/0h))))", CTxIn::SEQUENCE_FINAL},
         // T3: only the (larger, ML-DSA-87) recovery leaf is signable.
-        {"mr({hybrid(" + xpub + "/5/*,mldsa44(" + pq44 + ")),delayed(144,hybrid(" + MR_XPRV2 + "/0/*,mldsa87(" + MR_XPRV2 + "/9360h/3h)))})", 144},
+        {"mr({hybrid(" + xpub + "/5/*,mldsa44(" + pq44 + ")),delayed(144,hybrid(" + MrAcct(MR_XPRV2) + "/0/*,mldsa87(" + MR_XPRV2 + "/9360h/3h)))})", 144},
     };
     for (const auto& [str, sequence] : cases) {
         FlatSigningProvider keys, out;
@@ -1835,15 +1848,31 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_key_rules)
     CheckSingleUnparsable("mr(hybrid(" + xpub + "/9360h/0/*,mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
     CheckSingleUnparsable("mr(hybrid([" + fp + "/9360h/0h]" + xpub + "/1h/*,mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
     CheckSingleUnparsable("mr(hybrid(" + xpub + "/*h,mldsa44(" + pq44 + ")))", "ec keys must not use the 9360h mldsa branch");
-    CheckSingleUnparsable("mr(hybrid(" + xpub + "/1h/*h,mldsa44([" + fp + "/1h/5h]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
-    CheckSingleUnparsable("mr(hybrid([" + fp + "/2h]" + xpub + "/3h,mldsa44([" + fp + "/2h/3h]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
+    CheckSingleUnparsable("mr(hybrid([" + fp + "/1h]" + MrChild(MR_XPRV, {0x80000001U}) + "/*h,mldsa44([" + fp + "/1h/5h]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
+    CheckSingleUnparsable("mr(hybrid([" + fp + "/2h]" + MrChild(MR_XPRV, {0x80000002U}) + "/3h,mldsa44([" + fp + "/2h/3h]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
     CheckSingleUnparsable("mr({hybrid([deadbeef/0/5]" + MR_EC + ",mldsa44(" + pq44 + ")),hybrid(" + ec2 + ",mldsa44([deadbeef/0/5]" + pq44b + "))})", "ec and mldsa keys must not share a derivation path");
-    CheckSingleUnparsable("mr(hybrid(" + xpub + "/0/*,mldsa44([" + fp + "/0/7]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
+    CheckSingleUnparsable("mr(hybrid([" + fp + "/0]" + MrChild(MR_XPRV, {0}) + "/*,mldsa44([" + fp + "/0/7]" + pq44 + ")))", "ec and mldsa keys must not share a derivation path");
+
+    // R13 rule A: an EC key written as the root (or master) an ML-DSA key derives from would put that xpub into the
+    // stored public descriptor.
+    const std::string root_err{"ec keys must not use the mldsa root key; use an account-level key"};
+    CheckSingleUnparsable("mr(hybrid(" + MR_XPRV + "/86h/0h/0h/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", root_err);
+    CheckSingleUnparsable("mr(hybrid(" + MR_XPRV2 + "/0/*,mldsa44(" + MR_XPRV2 + "/9360h/0h)))", root_err);
+    CheckSingleUnparsable("mr(hybrid(" + xpub + "/0/*,mldsa44([" + fp + "/9360h/0h]" + pq44 + ")))", root_err);
+    CheckSingleUnparsable("mr(hybrid([" + fp + "/2h]" + xpub + "/3h,mldsa44([" + fp + "/2h/3h]" + pq44 + ")))", root_err);
+    CheckSingleUnparsable("mr(hybrid_multi(1,hk(" + MR_EC + ",mldsa44(" + pq44 + ")),hk(" + MR_XPRV + "/0,mldsa44(" + MR_XPRV + "/9360h/0h))))", root_err);
+    {
+        FlatSigningProvider keys;
+        std::string error;
+        BOOST_CHECK(!Parse("mr(hybrid(" + MrAcct(MR_XPRV) + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", keys, error).empty());
+        BOOST_CHECK(!Parse("mr(hybrid(" + MR_XPRV2 + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", keys, error).empty());
+    }
     {
         // Different branch or hardening: fine.
         FlatSigningProvider keys;
-        MrParse("mr(hybrid(" + xpub + "/0/*,mldsa44([" + fp + "/0/7h]" + pq44 + ")))", keys);
-        MrParse("mr(hybrid(" + xpub + "/0/*,mldsa44([" + fp + "/1/7]" + pq44 + ")))", keys);
+        const std::string child{"[" + fp + "/0]" + MrChild(MR_XPRV, {0})};
+        MrParse("mr(hybrid(" + child + "/*,mldsa44([" + fp + "/0/7h]" + pq44 + ")))", keys);
+        MrParse("mr(hybrid(" + child + "/*,mldsa44([" + fp + "/1/7]" + pq44 + ")))", keys);
         MrParse("mr(hybrid(" + xpub + "/9360/0/*,mldsa44(" + pq44 + ")))", keys); // unhardened 9360 is not the ML-DSA branch
     }
 
@@ -1854,7 +1883,7 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_key_rules)
     // The ML-DSA key is the same at every index. It is derived per call and never cached (no secret outlives the
     // returned provider, e.g. after a wallet lock), and its seed rebuilds the same key pair.
     FlatSigningProvider keys, o1, o2;
-    auto desc = MrParse("mr(hybrid(" + MR_XPRV + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", keys);
+    auto desc = MrParse("mr(hybrid(" + MrAcct(MR_XPRV) + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))", keys);
     desc->ExpandPrivate(0, keys, o1);
     desc->ExpandPrivate(1, keys, o2);
     BOOST_REQUIRE_EQUAL(o1.mldsa_keys.size(), 1U);

@@ -175,6 +175,16 @@ public:
  */
 std::optional<std::vector<std::tuple<int, std::vector<unsigned char>, int>>> InferTaprootTree(const TaprootSpendData& spenddata, const XOnlyPubKey& output);
 
+/** Where an xprv-derived ML-DSA key comes from: the extended key written in the descriptor (its private key is
+ *  looked up separately by ID), the all-hardened path below it, and the origin written before it. Kept by wallets so
+ *  the private descriptor can be rendered again after the in-memory descriptor is gone. */
+struct MLDSAKeyRoot
+{
+    CExtPubKey root;
+    std::vector<uint32_t> path;
+    std::optional<KeyOriginInfo> root_origin;
+};
+
 /** An interface to be implemented by keystores that support signing. */
 class SigningProvider
 {
@@ -192,6 +202,8 @@ public:
     /** pq_pk_hash is SHA256 of the ML-DSA public key. */
     virtual bool GetMLDSAKey(const uint256& pq_pk_hash, std::shared_ptr<const CMLDSAKey>& key) const { return false; }
     virtual bool GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq_pk, KeyOriginInfo& info) const { return false; }
+    /** The derivation root of the ML-DSA key whose public key hashes (SHA256) to pq_pk_hash (private rendering only). */
+    virtual bool GetMLDSAKeyRoot(const uint256& pq_pk_hash, MLDSAKeyRoot& root) const { return false; }
     virtual std::vector<CPubKey> GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const { return {}; }
     virtual std::map<CPubKey, std::vector<CPubKey>> GetAllMuSig2ParticipantPubkeys() const {return {}; }
     virtual void SetMuSig2SecNonce(const uint256& id, MuSig2SecNonce&& nonce) const {}
@@ -261,6 +273,7 @@ struct FlatSigningProvider final : public SigningProvider
     std::map<uint256, P2MRSpendData> p2mr_spends; /** Map from P2MR witness program (merkle root) to spend data */
     std::map<uint256, std::shared_ptr<const CMLDSAKey>> mldsa_keys; /** Map from SHA256(pq_pk) to ML-DSA key (shared: CMLDSAKey is move-only) */
     std::map<std::vector<unsigned char>, KeyOriginInfo> mldsa_origins; /** Map from pq_pk to its key origin */
+    std::map<uint256, MLDSAKeyRoot> mldsa_roots; /** Map from SHA256(pq_pk) to its derivation root */
     std::map<uint256, MuSig2SecNonce>* musig2_secnonces{nullptr};
 
     bool GetCScript(const CScriptID& scriptid, CScript& script) const override;
@@ -273,6 +286,7 @@ struct FlatSigningProvider final : public SigningProvider
     bool GetP2MRSpendData(const uint256& program, P2MRSpendData& spenddata) const override;
     bool GetMLDSAKey(const uint256& pq_pk_hash, std::shared_ptr<const CMLDSAKey>& key) const override;
     bool GetMLDSAKeyOrigin(const std::vector<unsigned char>& pq_pk, KeyOriginInfo& info) const override;
+    bool GetMLDSAKeyRoot(const uint256& pq_pk_hash, MLDSAKeyRoot& root) const override;
     std::vector<CPubKey> GetMuSig2ParticipantPubkeys(const CPubKey& pubkey) const override;
     std::map<CPubKey, std::vector<CPubKey>> GetAllMuSig2ParticipantPubkeys() const override;
     void SetMuSig2SecNonce(const uint256& id, MuSig2SecNonce&& nonce) const override;

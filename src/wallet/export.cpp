@@ -27,7 +27,10 @@ util::Expected<std::vector<WalletDescInfo>, std::string> ExportDescriptors(const
         LOCK(desc_spk_man->cs_desc_man);
         const auto& wallet_descriptor = desc_spk_man->GetWalletDescriptor();
         std::string descriptor;
-        if (!Assume(desc_spk_man->GetDescriptorString(descriptor, export_private))) {
+        std::string error;
+        if (!desc_spk_man->GetDescriptorString(descriptor, export_private, &error)) {
+            if (!error.empty()) return util::Unexpected{error};
+            Assume(false);
             return util::Unexpected{"Can't get descriptor string."};
         }
         const bool is_range = wallet_descriptor.descriptor->IsRange();

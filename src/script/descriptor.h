@@ -7,6 +7,7 @@
 
 #include <outputtype.h>
 #include <pubkey.h>
+#include <script/signingprovider.h>
 #include <uint256.h>
 
 #include <cstddef>
@@ -87,6 +88,20 @@ public:
      */
     DescriptorCache MergeAndDiff(const DescriptorCache& other);
 };
+
+/** An ML-DSA key of an mr() descriptor: SHA256 of its public key, its full origin (if written) and, for keys
+ *  written as xprv/path, its derivation root. */
+struct MLDSAKeyInfo
+{
+    uint256 pk_hash;
+    std::optional<KeyOriginInfo> origin;
+    std::optional<MLDSAKeyRoot> root;
+};
+
+/** Whether an extended key written in a descriptor exposes the derivation root of ML-DSA key pq: it is that root, or
+ *  it is a master key (depth 0) whose fingerprint is pq's origin fingerprint. A quantum attacker who learns such an
+ *  xpub recovers its private key and from it the ML-DSA seed. */
+bool ExtKeyExposesMLDSARoot(const CExtPubKey& ext, const MLDSAKeyInfo& pq);
 
 /** \brief Interface for parsed descriptor objects.
  *
@@ -208,6 +223,9 @@ struct Descriptor {
 
     /** Get the number of key expressions in this descriptor. Used only for tests */
     virtual size_t GetKeyCount() const = 0;
+
+    /** Append the ML-DSA keys of this descriptor (mr() only; includes subdescriptors). */
+    virtual void GetMLDSAKeys(std::vector<MLDSAKeyInfo>& out) const {}
 };
 
 /** Parse a `descriptor` string. Included private keys are put in `out`.

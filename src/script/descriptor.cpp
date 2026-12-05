@@ -1171,6 +1171,12 @@ public:
         return max_key_expr;
     }
 
+    // NOLINTNEXTLINE(misc-no-recursion)
+    void GetMLDSAKeys(std::vector<MLDSAKeyInfo>& out) const override
+    {
+        for (const auto& arg : m_subdescriptor_args) arg->GetMLDSAKeys(out);
+    }
+
     size_t GetKeyCount() const final
     {
         size_t count{0};
@@ -1904,6 +1910,18 @@ public:
     mldsa::ParamSet GetParamSet() const { return m_ps; }
     const std::vector<unsigned char>& GetPubKey() const { return m_pk; }
     const std::optional<KeyOriginInfo>& GetOrigin() const { return m_origin; }
+    uint256 GetPubKeyHash() const
+    {
+        uint256 hash;
+        CSHA256().Write(m_pk.data(), m_pk.size()).Finalize(hash.begin());
+        return hash;
+    }
+    MLDSAKeyInfo GetInfo() const
+    {
+        MLDSAKeyInfo info{.pk_hash = GetPubKeyHash(), .origin = m_origin};
+        if (m_root) info.root = MLDSAKeyRoot{.root = *m_root, .path = m_path, .root_origin = m_root_origin};
+        return info;
+    }
 
     std::string ToString(PubkeyProvider::StringType type) const
     {
@@ -1918,16 +1936,37 @@ public:
 
     std::string ToNormalizedString() const { return ToString(PubkeyProvider::StringType::CANONICAL); }
 
-    //! The xprv form if the private key is in arg; otherwise the public form and false.
+    //! The xprv form if the private key is in arg; otherwise the public form and false. A key parsed in hex form
+    //! (e.g. a wallet's stored public descriptor) is rendered as xprv when arg supplies its root (GetMLDSAKeyRoot)
+    //! and the root's private key, and the root really derives this key.
     bool ToPrivateString(const SigningProvider& arg, std::string& out) const
     {
         CExtKey xprv;
+        KeyPath path{m_path};
+        std::optional<KeyOriginInfo> root_origin{m_root_origin};
         if (!GetRootKey(arg, xprv)) {
-            out = ToString(PubkeyProvider::StringType::PUBLIC);
-            return false;
+            MLDSAKeyRoot root;
+            CKey key;
+            if (!arg.GetMLDSAKeyRoot(GetPubKeyHash(), root) || !arg.GetKey(root.root.pubkey.GetID(), key) || !RootDerivesKey(CExtKey{root.root, key}, root.path)) {
+                out = ToString(PubkeyProvider::StringType::PUBLIC);
+                return false;
+            }
+            xprv = CExtKey{root.root, key};
+            path = root.path;
+            root_origin = root.root_origin;
         }
-        out = Name() + "(" + (m_root_origin ? OriginString(*m_root_origin, m_apostrophe) : "") + EncodeExtKey(xprv) + FormatHDKeypath(m_path, m_apostrophe) + ")";
+        out = Name() + "(" + (root_origin ? OriginString(*root_origin, m_apostrophe) : "") + EncodeExtKey(xprv) + FormatHDKeypath(path, m_apostrophe) + ")";
         return true;
+    }
+
+    //! Whether root/path derives this ML-DSA key.
+    bool RootDerivesKey(CExtKey xprv, const KeyPath& path) const
+    {
+        for (uint32_t step : path) {
+            if (!(step >> 31) || !xprv.Derive(xprv, step)) return false;
+        }
+        const auto key{CMLDSAKey::FromBIP32(xprv.key, m_ps)};
+        return key && key->GetPubKey() == m_pk;
     }
 
     //! Derive the ML-DSA key pair if the xprv is in arg; nullptr otherwise. Never cached: the secret lives only as
@@ -2003,6 +2042,11 @@ public:
     }
 
     bool IsSingleType() const final { return true; }
+
+    void GetMLDSAKeys(std::vector<MLDSAKeyInfo>& out) const override
+    {
+        for (const auto& pq : m_pq) out.push_back(pq.GetInfo());
+    }
 
     const std::vector<std::unique_ptr<PubkeyProvider>>& GetECKeys() const { return m_pubkey_args; }
     const std::vector<MLDSAPubkeyProvider>& GetPQKeys() const { return m_pq; }
@@ -3015,6 +3059,18 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseHybridLeaf(uint32_t& key_exp_i
     return ret;
 }
 
+} // namespace
+
+bool ExtKeyExposesMLDSARoot(const CExtPubKey& ext, const MLDSAKeyInfo& pq)
+{
+    if (pq.root && ext.pubkey == pq.root->root.pubkey) return true;
+    if (ext.nDepth != 0 || !pq.origin) return false;
+    const CKeyID id{ext.pubkey.GetID()};
+    return std::equal(pq.origin->fingerprint.begin(), pq.origin->fingerprint.end(), id.begin());
+}
+
+namespace {
+
 /** Whether expr is one of the hybrid leaf fragments. */
 bool IsHybridLeafExpr(std::span<const char> expr)
 {
@@ -3036,10 +3092,14 @@ bool CheckMRKeyPaths(const std::vector<std::vector<std::unique_ptr<DescriptorImp
     constexpr uint32_t MLDSA_BRANCH{MLDSA_BIP32_PURPOSE | 0x80000000U};
     std::vector<PubkeyProvider::TextualPath> ec_paths;
     std::vector<KeyOriginInfo> pq_origins;
+    std::vector<CExtPubKey> ec_roots;
+    std::vector<MLDSAKeyInfo> pq_infos;
     for (const auto& vec : leaves) {
         for (const auto& desc : vec) {
             const auto& leaf{static_cast<const HybridLeafDescriptor&>(*desc)};
+            leaf.GetMLDSAKeys(pq_infos);
             for (const auto& ec : leaf.GetECKeys()) {
+                if (auto ext{ec->GetRootExtPubKey()}) ec_roots.push_back(*ext);
                 auto tp{ec->GetTextualPath()};
                 if (!tp) continue; // musig(): rejected inside mr() anyway.
                 const auto& path{tp->origin.path};
@@ -3051,6 +3111,16 @@ bool CheckMRKeyPaths(const std::vector<std::vector<std::unique_ptr<DescriptorImp
             }
             for (const auto& pq : leaf.GetPQKeys()) {
                 if (pq.GetOrigin()) pq_origins.push_back(*pq.GetOrigin());
+            }
+        }
+    }
+    // R13 rule A: the stored (public) descriptor contains each EC key's own extended key, so an EC key written as the
+    // root an ML-DSA key derives from would publish that root's xpub.
+    for (const auto& ext : ec_roots) {
+        for (const auto& pq : pq_infos) {
+            if (ExtKeyExposesMLDSARoot(ext, pq)) {
+                error = "ec keys must not use the mldsa root key; use an account-level key";
+                return false;
             }
         }
     }

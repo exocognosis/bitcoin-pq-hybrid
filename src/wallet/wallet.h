@@ -417,6 +417,13 @@ private:
      */
     int m_last_block_processed_height GUARDED_BY(cs_wallet) = -1;
 
+    //! MLDSA_HYBRID activation height (from the chain in AttachChain) and whether it is active for the block after
+    //! the last processed one (kept in step by SetLastBlockProcessedInMem).
+    std::optional<int> m_mldsa_hybrid_height GUARDED_BY(cs_wallet);
+    std::atomic<bool> m_mldsa_hybrid_active{false};
+    //! R13 protected ML-DSA roots: 20-byte key IDs of xprv roots and 4-byte origin (master) fingerprints.
+    std::set<std::vector<unsigned char>> m_mldsa_protected_roots GUARDED_BY(cs_wallet);
+
     std::map<OutputType, ScriptPubKeyMan*> m_external_spk_managers;
     std::map<OutputType, ScriptPubKeyMan*> m_internal_spk_managers;
 
@@ -1082,8 +1089,16 @@ public:
 
     void TopUpCallback(const std::set<CScript>& spks, ScriptPubKeyMan* spkm) override;
 
-    //! False without a chain (e.g. bitcoin-wallet tool): nothing P2MR is imported or signed then.
-    bool IsMLDSAHybridActive() const override { return m_chain && m_chain->isMLDSAHybridActive(); }
+    //! Whether MLDSA_HYBRID is active for the block after the last processed one. Lock-free (R14: callers may hold
+    //! cs_desc_man, which must never be held while taking cs_main). False without a chain (e.g. bitcoin-wallet tool).
+    bool IsMLDSAHybridActive() const override { return m_mldsa_hybrid_active.load(); }
+
+    /** R13: whether storing desc would expose the derivation root of an ML-DSA key: desc contains a protected root
+     *  (one an imported ML-DSA key derives from), or desc has ML-DSA keys whose root a stored descriptor contains. */
+    util::Result<void> CheckMLDSARootExposure(const Descriptor& desc) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Protect the roots of desc's ML-DSA keys (key ID of an xprv root, origin fingerprint) against later imports.
+    bool AddMLDSAProtectedRoots(const Descriptor& desc) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    void LoadMLDSAProtectedRoot(const std::vector<unsigned char>& id) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) { m_mldsa_protected_roots.insert(id); }
 
     //! Which descriptors GetHDPubKeys() should consider.
     enum class HDKeyFilter {

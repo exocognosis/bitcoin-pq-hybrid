@@ -14,7 +14,6 @@
 #include <consensus/amount.h>
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
-#include <deploymentstatus.h>
 #include <external_signer.h>
 #include <httprpc.h>
 #include <index/blockfilterindex.h>
@@ -784,10 +783,10 @@ public:
     {
         return chainman().IsInitialBlockDownload();
     }
-    bool isMLDSAHybridActive() override
+    int getMLDSAHybridHeight() override
     {
-        LOCK(::cs_main);
-        return DeploymentActiveAfter(chainman().ActiveChain().Tip(), chainman(), Consensus::DEPLOYMENT_MLDSA_HYBRID);
+        // Consensus parameters are immutable: no lock needed.
+        return chainman().GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_MLDSA_HYBRID);
     }
     bool shutdownRequested() override { return ShutdownRequested(m_node); }
     void initMessage(const std::string& message) override { ::uiInterface.InitMessage(message); }

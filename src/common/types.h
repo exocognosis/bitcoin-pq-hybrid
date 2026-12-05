@@ -25,6 +25,7 @@ enum class PSBTError {
     INCOMPLETE,
     INVALID_TX,
     P2MR_SIGHASH,
+    P2MR_INACTIVE,
 };
 /**
  * Instructions for how a PSBT should be signed or filled with information.

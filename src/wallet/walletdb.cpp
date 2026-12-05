@@ -61,6 +61,7 @@ const std::string WALLETDESCRIPTORCKEY{"walletdescriptorckey"};
 const std::string WALLETDESCRIPTORKEY{"walletdescriptorkey"};
 const std::string WALLETDESCRIPTORCMLDSASEED{"walletdescriptorcmldsaseed"};
 const std::string WALLETDESCRIPTORMLDSASEED{"walletdescriptormldsaseed"};
+const std::string MLDSAPROTECTEDROOT{"mldsaprotectedroot"};
 const std::string WATCHMETA{"watchmeta"};
 const std::string WATCHS{"watchs"};
 const std::unordered_set<std::string> LEGACY_TYPES{CRYPTED_KEY, CSCRIPT, DEFAULTKEY, HDCHAIN, KEYMETA, KEY, OLD_KEY, POOL, WATCHMETA, WATCHS};
@@ -256,6 +257,11 @@ bool WalletBatch::WriteCryptedDescriptorMLDSASeed(const uint256& desc_id, const 
     }
     EraseIC(std::make_pair(DBKeys::WALLETDESCRIPTORMLDSASEED, std::make_pair(desc_id, pk_hash)));
     return true;
+}
+
+bool WalletBatch::WriteMLDSAProtectedRoot(const std::vector<unsigned char>& id)
+{
+    return WriteIC(std::make_pair(DBKeys::MLDSAPROTECTEDROOT, id), uint8_t{1}, false);
 }
 
 bool WalletBatch::WriteDescriptor(const uint256& desc_id, const WalletDescriptor& descriptor)
@@ -933,7 +939,7 @@ static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, DatabaseBatch& bat
             uint8_t param;
             CKeyingMaterial seed;
             value >> param >> seed;
-            if (!MLDSAParamSetFromByte(param) || seed.size() != 32) {
+            if (!MLDSAParamSetFromByte(param) || seed.size() < 32) {
                 err = "Error reading wallet database: descriptor ML-DSA seed corrupt";
                 return DBErrors::CORRUPT;
             }
@@ -1221,6 +1227,31 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
 
         // Load descriptors
         result = std::max(LoadDescriptorWalletRecords(pwallet, *m_batch, last_client), result);
+
+        // R13 protected ML-DSA roots
+        LoadResult roots_res = LoadRecords(pwallet, *m_batch, DBKeys::MLDSAPROTECTEDROOT,
+            [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+            std::vector<unsigned char> id;
+            key >> id;
+            if (id.size() != 4 && id.size() != 20) {
+                err = "Error reading wallet database: ML-DSA protected root corrupt";
+                return DBErrors::CORRUPT;
+            }
+            pwallet->LoadMLDSAProtectedRoot(id);
+            return DBErrors::LOAD_OK;
+        });
+        result = std::max(roots_res.m_result, result);
+
+        // An encrypted wallet never holds an unencrypted ML-DSA seed.
+        if (pwallet->HasEncryptionKeys()) {
+            for (const auto* spkm : pwallet->GetAllScriptPubKeyMans()) {
+                const auto* desc_spkm{dynamic_cast<const DescriptorScriptPubKeyMan*>(spkm)};
+                if (desc_spkm && desc_spkm->HasPlaintextMLDSASeeds()) {
+                    pwallet->WalletLogPrintf("Error: unencrypted ML-DSA seed in an encrypted wallet\n");
+                    result = DBErrors::CORRUPT;
+                }
+            }
+        }
         // Early return if there are unknown descriptors. Later loading of ACTIVEINTERNALSPK and ACTIVEEXTERNALEXPK
         // may reference the unknown descriptor's ID which can result in a misleading corruption error
         // when in reality the wallet is simply too new.

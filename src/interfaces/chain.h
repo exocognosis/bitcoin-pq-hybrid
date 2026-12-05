@@ -285,8 +285,8 @@ public:
     //! Check if in IBD.
     virtual bool isInitialBlockDownload() = 0;
 
-    //! Check if the MLDSA_HYBRID deployment (hybrid ML-DSA P2MR leaves) is active for the block after the tip.
-    virtual bool isMLDSAHybridActive() = 0;
+    //! Height from which the MLDSA_HYBRID deployment (hybrid ML-DSA P2MR leaves) is active (buried deployment).
+    virtual int getMLDSAHybridHeight() = 0;
 
     //! Check if shutdown requested.
     virtual bool shutdownRequested() = 0;

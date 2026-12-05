@@ -324,11 +324,13 @@ private:
     KeyMap GetKeys() const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
 
     //! Store the seed of key (plaintext, or encrypted when the wallet is encrypted). False on failure.
-    bool AddMLDSASeedWithDB(WalletBatch& batch, const CMLDSAKey& key) EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
+    bool AddMLDSASeedWithDB(WalletBatch& batch, const CMLDSAKey& key, const std::optional<MLDSAKeyRoot>& root) EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
     //! Store the seeds of every ML-DSA key desc derives from the private keys in provider.
     void AddMLDSASeedsFromDescriptor(WalletBatch& batch, const Descriptor& desc, const FlatSigningProvider& provider) EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
     //! Rebuild the ML-DSA keys from the stored seeds into out.mldsa_keys (nothing while the wallet is locked).
     void AddMLDSAKeys(FlatSigningProvider& out) const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
+    //! Call fn(pk_hash, param byte, seed secret) for every stored seed (decrypted; nothing while locked).
+    void ForEachMLDSASeedSecret(const std::function<void(const uint256&, uint8_t, const CKeyingMaterial&)>& fn) const EXCLUSIVE_LOCKS_REQUIRED(cs_desc_man);
 
     // Cached FlatSigningProviders to avoid regenerating them each time they are needed.
     mutable std::map<int32_t, FlatSigningProvider> m_map_signing_providers;
@@ -427,7 +429,10 @@ public:
     std::unordered_set<CScript, SaltedSipHasher> GetScriptPubKeys(int32_t minimum_index) const;
     int32_t GetEndRange() const;
 
-    [[nodiscard]] bool GetDescriptorString(std::string& out, bool priv) const;
+    //! With priv, ML-DSA keys are rendered from their seed records; fails (setting *error) if a record has no root.
+    [[nodiscard]] bool GetDescriptorString(std::string& out, bool priv, std::string* error = nullptr) const;
+    //! Whether unencrypted ML-DSA seed records were loaded (corruption in an encrypted wallet).
+    bool HasPlaintextMLDSASeeds() const;
 
     void UpgradeDescriptorCache();
 };
