@@ -42,6 +42,7 @@ public:
     std::vector<std::string> Warnings() const override { return {}; }
     uint32_t GetMaxKeyExpr() const override { return 0; }
     size_t GetKeyCount() const override { return 0; }
+    bool HasMLDSABranchXpub() const override { return false; }
     bool CanSelfExpand() const final { return false; }
 };
 

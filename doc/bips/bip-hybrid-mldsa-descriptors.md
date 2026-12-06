@@ -99,10 +99,14 @@ one account are linkable once spent, because they reveal the same ML-DSA key.
 
 - **Rule B:** a hybrid descriptor is accepted only in a wallet that never exposed the ML-DSA root:
   `this wallet exposes the ML-DSA root key; use a blank wallet`. `createwalletdescriptor` and
-  `addhdkey` refuse a protected root.
+  `addhdkey` refuse a protected root. Independently, any descriptor with an extended key placed in
+  the reserved `9360'` branch (in any key position: multipath, script tree or `musig()` participant)
+  is refused in every wallet: `descriptor uses the reserved 9360' ML-DSA branch`.
 - **Activation gate (R12):** before the MLDSA_HYBRID deployment is active, P2MR outputs are
   anyone-can-spend. The wallet refuses to import hybrid descriptors, to select P2MR coins or to
-  sign: `P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active`.
+  sign: `P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active`. The node RPCs
+  `descriptorprocesspsbt` and `signrawtransactionwithkey` refuse any P2MR input until the deployment
+  is active for the next block: `P2MR inputs cannot be signed before the MLDSA_HYBRID deployment is active`.
   Mainnet never activates in this fork.
 - **Fees:** a hybrid input is sized to the largest leaf the wallet can sign, so a fee may be
   overpaid (never underpaid). One size path treats `mr()` as non-segwit, a small overestimate.

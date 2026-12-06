@@ -25,7 +25,9 @@ implementation follow this guide.
 
 - **Activation gate (R12).** Until MLDSA_HYBRID is active, P2MR outputs are anyone-can-spend. The
   wallet refuses to import hybrid descriptors, select P2MR coins or sign before activation
-  (`P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active`). Mainnet never
+  (`P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active`), and the node RPCs
+  `descriptorprocesspsbt` and `signrawtransactionwithkey` refuse P2MR inputs
+  (`P2MR inputs cannot be signed before the MLDSA_HYBRID deployment is active`). Mainnet never
   activates in this fork; use regtest or a test network.
 - **No new address type.** Create addresses with `importdescriptors` (non-active, ranged EC key plus
   fixed ML-DSA key), then `deriveaddresses` or `listdescriptors`.

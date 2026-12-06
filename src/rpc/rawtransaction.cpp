@@ -14,6 +14,7 @@
 #include <core_io.h>
 #include <crypto/common.h>
 #include <crypto/hex_base.h>
+#include <deploymentstatus.h>
 #include <hash.h>
 #include <index/txindex.h>
 #include <kernel/chainparams.h>
@@ -149,9 +150,22 @@ static std::vector<RPCArg> CreateTxDoc()
     };
 }
 
+static constexpr const char* P2MR_INACTIVE_NODE_ERROR{"P2MR inputs cannot be signed before the MLDSA_HYBRID deployment is active"};
+
+/** Before MLDSA_HYBRID is active (for the next block) P2MR outputs are anyone-can-spend: the node signing RPCs refuse
+ *  P2MR inputs, like the wallet does (R12). Takes the chainstate lock only for the check; no wallet lock is held. */
+static void EnsureP2MRSignable(const NodeContext& node, const std::vector<CScript>& prev_scripts)
+{
+    if (std::none_of(prev_scripts.begin(), prev_scripts.end(), [](const CScript& s) { return s.IsPayToMerkleRoot(); })) return;
+    ChainstateManager& chainman{EnsureChainman(node)};
+    const bool active{WITH_LOCK(chainman.GetMutex(), return DeploymentActiveAfter(chainman.ActiveChain().Tip(), chainman, Consensus::DEPLOYMENT_MLDSA_HYBRID))};
+    if (!active) throw JSONRPCError(RPC_VERIFY_ERROR, P2MR_INACTIVE_NODE_ERROR);
+}
+
 // Update PSBT with information from the mempool, the UTXO set, the txindex, and the provided descriptors.
 // Optionally, sign the inputs that we can using information from the descriptors.
-PartiallySignedTransaction ProcessPSBT(const std::string& psbt_string, const std::any& context, const HidingSigningProvider& provider, std::optional<int> sighash_type, bool finalize)
+// With refuse_inactive_p2mr, throw if an unsigned input spends a P2MR output before MLDSA_HYBRID is active.
+PartiallySignedTransaction ProcessPSBT(const std::string& psbt_string, const std::any& context, const HidingSigningProvider& provider, std::optional<int> sighash_type, bool finalize, bool refuse_inactive_p2mr = false)
 {
     // Unserialize the transactions
     util::Result<PartiallySignedTransaction> psbt_res = DecodeBase64PSBT(psbt_string);
@@ -210,6 +224,15 @@ PartiallySignedTransaction ProcessPSBT(const std::string& psbt_string, const std
         throw JSONRPCPSBTError(common::PSBTError::INVALID_TX);
     }
     const PrecomputedTransactionData& txdata = *txdata_res;
+
+    if (refuse_inactive_p2mr) {
+        std::vector<CScript> prev_scripts;
+        for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
+            CTxOut utxo;
+            if (!PSBTInputSigned(psbtx.inputs.at(i)) && psbtx.inputs.at(i).GetUTXO(utxo)) prev_scripts.push_back(utxo.scriptPubKey);
+        }
+        EnsureP2MRSignable(node, prev_scripts);
+    }
 
     for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
         if (PSBTInputSigned(psbtx.inputs.at(i))) {
@@ -813,6 +836,12 @@ static RPCMethod signrawtransactionwithkey()
 
     // Parse the prevtxs array
     ParsePrevouts(request.params[2], &keystore, coins);
+
+    std::vector<CScript> prev_scripts;
+    for (const auto& [_, coin] : coins) {
+        if (!coin.IsSpent()) prev_scripts.push_back(coin.out.scriptPubKey);
+    }
+    EnsureP2MRSignable(node, prev_scripts);
 
     UniValue result(UniValue::VOBJ);
     SignTransaction(mtx, &keystore, coins, request.params[3], result);
@@ -2230,7 +2259,8 @@ RPCMethod descriptorprocesspsbt()
         request.context,
         HidingSigningProvider(&provider, /*hide_secret=*/false, !bip32derivs),
         sighash_type,
-        finalize);
+        finalize,
+        /*refuse_inactive_p2mr=*/true);
 
     // Check whether or not all of the inputs are now correctly signed
     bool complete = true;

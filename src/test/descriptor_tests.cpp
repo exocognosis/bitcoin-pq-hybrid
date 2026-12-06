@@ -1903,4 +1903,55 @@ BOOST_AUTO_TEST_CASE(mr_descriptor_key_rules)
     BOOST_CHECK(o3.mldsa_keys.empty());
 }
 
+//! HasMLDSABranchXpub() of each descriptor Parse returns (one per multipath expansion).
+static std::vector<bool> BranchFlags(const std::string& desc)
+{
+    FlatSigningProvider keys;
+    std::string error;
+    const auto parsed{Parse(desc, keys, error)};
+    BOOST_REQUIRE_MESSAGE(!parsed.empty(), desc + ": " + error);
+    std::vector<bool> ret;
+    for (const auto& d : parsed) ret.push_back(d->HasMLDSABranchXpub());
+    return ret;
+}
+
+BOOST_AUTO_TEST_CASE(descriptor_mldsa_branch_xpub)
+{
+    // Parse-based replacement of the wallet's former string scan (#9): every key position counts.
+    const std::string fp{MrFingerprint(MR_XPRV)};
+    const std::string branch{MrChild(MR_XPRV, {0x80002490U, 0x80000000U})}; // xpub at 9360h/0h
+    const std::string node{MrChild(MR_XPRV, {0x80002490U})};               // the 9360' node itself
+    const std::string other{MrXpub(MR_XPRV2)};
+    const std::string leaf{MrChild(MR_XPRV2, {1})};
+    const std::string internal{MrChild(MR_XPRV2, {2})};
+    using V = std::vector<bool>;
+
+    // Origin, origin-less master derivation, the 9360' node, apostrophe form.
+    BOOST_CHECK(BranchFlags("tr([" + fp + "/9360h/0h]" + branch + "/0/*)") == V{true});
+    BOOST_CHECK(BranchFlags("tr([" + fp + "/9360'/0']" + branch + "/0/*)") == V{true});
+    BOOST_CHECK(BranchFlags("tr([" + fp + "]" + MR_XPRV + "/9360h/0h/0/*)") == V{true});
+    BOOST_CHECK(BranchFlags("tr(" + MR_XPRV + "/9360h/0h/0/*)") == V{true});
+    BOOST_CHECK(BranchFlags("tr(" + node + "/0/*)") == V{true});
+    // Multipath: each expansion judged on its own path.
+    BOOST_CHECK(BranchFlags("tr([" + fp + "/9360h/0h]" + branch + "/<0;1>/*)") == (V{true, true}));
+    BOOST_CHECK(BranchFlags("tr(" + MR_XPRV + "/<0h;9360h>/0/*)") == (V{false, true}));
+    BOOST_CHECK(BranchFlags("wsh(multi(1," + other + "/<0;1>/*," + MR_XPRV + "/<9360h;1h>/0/*))") == (V{true, false}));
+    // Script-tree leaves at any depth, miniscript, nested and multisig positions, musig() participants.
+    BOOST_CHECK(BranchFlags("tr(" + internal + "/0/*,{pk(" + leaf + "/0/*),pk([" + fp + "/9360h/0h]" + branch + "/1/*)})") == V{true});
+    BOOST_CHECK(BranchFlags("tr(" + internal + "/0/*,{pk(" + leaf + "/0/*),{pk(" + other + "/0/*),and_v(v:pk(" + MR_XPRV + "/9360h/1h/0/*),older(10))}})") == V{true});
+    BOOST_CHECK(BranchFlags("sh(wsh(multi(1," + leaf + "/0/*,[" + fp + "/9360h/0h]" + branch + "/0/*)))") == V{true});
+    BOOST_CHECK(BranchFlags("tr(musig(" + leaf + ",[" + fp + "/9360h/0h]" + branch + ")/0/*)") == V{true});
+    BOOST_CHECK(BranchFlags("tr(" + internal + ",{pk(musig(" + leaf + "," + MR_XPRV + "/9360h/0h)/0/*),pk(" + other + ")})") == V{true});
+
+    // Not the branch: other origins, unhardened 9360, a later 9360' step, an origin-less non-master key, plain keys.
+    BOOST_CHECK(BranchFlags("tr([" + fp + "/86h/0h/0h]" + MrChild(MR_XPRV, {0x80000056U, 0x80000000U, 0x80000000U}) + "/0/*)") == V{false});
+    BOOST_CHECK(BranchFlags("tr(" + MR_XPRV + "/9360/0/*)") == V{false});
+    BOOST_CHECK(BranchFlags("tr(" + MR_XPRV + "/86h/9360h/0/*)") == V{false});
+    BOOST_CHECK(BranchFlags("tr(" + leaf + "/9360/0/*)") == V{false});
+    BOOST_CHECK(BranchFlags("tr([" + fp + "/9360h/0h]" + MR_EC + ")") == V{false});
+    BOOST_CHECK(BranchFlags("tr(" + internal + "/0/*,{pk(" + leaf + "/0/*),pk(" + other + "/<0;1>/*)})") == (V{false, false}));
+    // mr(): ML-DSA keys live in the branch by design and are not extended keys of the descriptor.
+    BOOST_CHECK(BranchFlags("mr(hybrid(" + MrAcct(MR_XPRV) + "/0/*,mldsa44(" + MR_XPRV + "/9360h/0h)))") == V{false});
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -263,6 +263,12 @@ public:
     };
     virtual std::optional<TextualPath> GetTextualPath() const { return std::nullopt; }
 
+    /** Whether this is an extended key placed inside the reserved 9360' ML-DSA branch: its written path (origin
+     *  steps, then the derivation steps) starts with 9360'. Without an origin, only a master key (depth 0) and the
+     *  9360' node itself (depth 1, child 9360') can be placed. Plain public keys never are. musig() checks each
+     *  participant. */
+    virtual bool InMLDSABranch() const { return false; }
+
 protected:
     static bool DetermineApostropheUse(StringType type, bool normalized, bool public_apostrophe)
     {
@@ -367,6 +373,12 @@ public:
         inner->origin.fingerprint = m_origin.fingerprint;
         inner->origin.path.insert(inner->origin.path.begin(), m_origin.path.begin(), m_origin.path.end());
         return inner;
+    }
+    bool InMLDSABranch() const override
+    {
+        if (!m_provider->IsBIP32()) return false;
+        const auto tp{GetTextualPath()};
+        return tp && !tp->origin.path.empty() && tp->origin.path.front() == (MLDSA_BIP32_PURPOSE | 0x80000000U);
     }
 };
 
@@ -669,6 +681,14 @@ public:
         if (m_derive != DeriveType::NON_RANGED) ret.wildcard_hardened = m_derive == DeriveType::HARDENED_RANGED;
         return ret;
     }
+    bool InMLDSABranch() const override
+    {
+        // Origin-less: an OriginPubkeyProvider wrapping this one judges the full path itself.
+        constexpr uint32_t branch{MLDSA_BIP32_PURPOSE | 0x80000000U};
+        if (m_root_extkey.nDepth == 1 && m_root_extkey.nChild == branch) return true; // the 9360' node itself
+        if (m_root_extkey.nDepth != 0) return false; // a key below the master without an origin cannot be placed
+        return !m_path.empty() && m_path.front() == branch;
+    }
 };
 
 /** PubkeyProvider for a musig() expression */
@@ -872,6 +892,10 @@ public:
     {
         // musig() can only be a BIP 32 key if all participants are bip32 too
         return std::all_of(m_participants.begin(), m_participants.end(), [](const auto& pubkey) { return pubkey->IsBIP32(); });
+    }
+    bool InMLDSABranch() const override
+    {
+        return std::any_of(m_participants.begin(), m_participants.end(), [](const auto& pubkey) { return pubkey->InMLDSABranch(); });
     }
     size_t GetKeyCount() const override
     {
@@ -1175,6 +1199,18 @@ public:
     void GetMLDSAKeys(std::vector<MLDSAKeyInfo>& out) const override
     {
         for (const auto& arg : m_subdescriptor_args) arg->GetMLDSAKeys(out);
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion)
+    bool HasMLDSABranchXpub() const final
+    {
+        for (const auto& p : m_pubkey_args) {
+            if (p->InMLDSABranch()) return true;
+        }
+        for (const auto& arg : m_subdescriptor_args) {
+            if (arg->HasMLDSABranchXpub()) return true;
+        }
+        return false;
     }
 
     size_t GetKeyCount() const final

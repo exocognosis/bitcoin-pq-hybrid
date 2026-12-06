@@ -135,6 +135,8 @@ BOOST_AUTO_TEST_CASE(quoted_errors)
         {"script/descriptor.cpp", "delayed() cannot be nested"},
         {"script/descriptor.cpp", "unsafe csv delay"},
         {"wallet/wallet.cpp", "this wallet exposes the ML-DSA root key; use a blank wallet"},
+        {"wallet/wallet.cpp", "descriptor uses the reserved 9360' ML-DSA branch"},
+        {"rpc/rawtransaction.cpp", "P2MR inputs cannot be signed before the MLDSA_HYBRID deployment is active"},
         {"wallet/scriptpubkeyman.cpp", "use backupwallet"},
         {"common/messages.cpp", "P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active"},
         {"common/messages.cpp", "P2MR inputs require SIGHASH_DEFAULT"},

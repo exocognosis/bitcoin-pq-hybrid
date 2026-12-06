@@ -37,17 +37,21 @@ from test_framework.hybrid_spend import MLDSA_CONTEXT
 from test_framework.messages import COIN, CTransaction, CTxOut, from_binary, ser_string
 from test_framework.psbt import PSBT, PSBT_GLOBAL_UNSIGNED_TX, PSBT_IN_PROPRIETARY, PSBT_IN_WITNESS_UTXO
 from test_framework.test_framework import BitcoinTestFramework
+from test_framework.address import key_to_p2wpkh
 from test_framework.util import assert_equal, assert_greater_than_or_equal, assert_raises_rpc_error
+from test_framework.wallet_util import bytes_to_wif, generate_keypair
 
 FEE_RATE = 7  # sat/vB
 DELAY = 10
 R12_ERROR = "P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active"
+NODE_R12_ERROR = "P2MR inputs cannot be signed before the MLDSA_HYBRID deployment is active"
 SEED_RECORD = "walletdescriptormldsaseed"
 CSEED_RECORD = "walletdescriptorcmldsaseed"
 ACCOUNT = "86h/1h/0h"
 EC_PATH = f"{ACCOUNT}/0"
 ROOT_A_ERROR = "ec keys must not use the mldsa root key; use an account-level key"
 ROOT_B_ERROR = "this wallet exposes the ML-DSA root key; use a blank wallet"
+BRANCH_ERROR = "descriptor uses the reserved 9360' ML-DSA branch"
 NO_ROOT_ERROR = "ML-DSA private keys cannot be exported in descriptor form; use backupwallet"
 PQ_PATH = {"44": "9360h/0h/0h", "87": "9360h/1h/0h"}
 
@@ -530,13 +534,19 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
                   f"tr([{fp}/9360'/0']{branch.pubkey().to_string()}/0/*)",
                   f"wpkh([{fp}/9360h]{root.derive_path('9360h').to_string()}/0h/0/*)",
                   f"tr({xprv('r13-fresh').to_string()}/9360h/0h/0/*)",
-                  f"tr({root.derive_path('9360h').to_string()}/0/*)"]:  # no origin: the 9360' node itself
+                  f"tr({root.derive_path('9360h').to_string()}/0/*)",  # no origin: the 9360' node itself
+                  # Keys inside multipath and tree expressions (#9).
+                  f"tr([{fp}/9360h/0h]{branch.pubkey().to_string()}/<0;1>/*)",
+                  f"tr({xprv('r13-multi').to_string()}/<0h;9360h>/0/*)",
+                  f"tr({xprv('r13-int').pubkey().to_string()}/0/*,{{pk({xprv('r13-leaf').pubkey().to_string()}/0/*),pk([{fp}/9360h/0h]{branch.pubkey().to_string()}/1/*)}})",
+                  f"tr({xprv('r13-int').pubkey().to_string()}/0/*,{{pk({xprv('r13-leaf').pubkey().to_string()}/0/*),{{pk({xprv('r13-leaf2').pubkey().to_string()}/0/*),pk({xprv('r13-tree').to_string()}/9360h/0h/1/*)}}}})",
+                  f"tr(musig({xprv('r13-leaf').pubkey().to_string()},[{fp}/9360h/0h]{branch.pubkey().to_string()})/0/*)"]:
             res = w.importdescriptors([{"desc": descsum_create(d), "timestamp": "now"}])[0]
             assert not res["success"], d
-            assert_equal(res["error"]["message"], ROOT_B_ERROR)
+            assert_equal(res["error"]["message"], BRANCH_ERROR)
         # Same refusal in a wallet without any hybrid descriptor; a non-9360' origin is still accepted.
         assert_equal(self.funder.importdescriptors([{"desc": descsum_create(f"tr([{fp}/9360h/0h]{branch.pubkey().to_string()}/0/*)"),
-                                                     "timestamp": "now"}])[0]["error"]["message"], ROOT_B_ERROR)
+                                                     "timestamp": "now"}])[0]["error"]["message"], BRANCH_ERROR)
         assert w.importdescriptors([{"desc": descsum_create(f"tr([{fp}/86h/1h/1h]{root.derive_path('86h/1h/1h').to_string()}/0/*)"),
                                      "timestamp": "now"}])[0]["success"]
 
@@ -704,6 +714,38 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         # Any descriptor producing P2MR outputs is refused (here addr() of a P2MR address).
         res = w.importdescriptors([{"desc": descsum_create(f"addr({addr})"), "timestamp": "now"}])[0]
         assert_equal(res["error"]["message"], R12_ERROR)
+
+        self.log.info("  node RPCs: descriptorprocesspsbt and signrawtransactionwithkey refuse P2MR inputs too (#9)")
+        mr_priv = f"mr(hybrid({self.pair(xprv('t1-44'), '44')}))"
+        ec_wif = bytes_to_wif(xprv("t1-44").derive_path(f"{EC_PATH}/0").key.get_bytes())
+        # Control: a P2WPKH input on the same chain still signs through both RPCs.
+        wif, pub = generate_keypair(wif=True)
+        wpkh_addr = key_to_p2wpkh(pub)
+        wtxid = late_funder.sendtoaddress(wpkh_addr, 1)
+        self.gen(1, node=late)
+        wvout = [o["n"] for o in late_funder.gettransaction(wtxid, verbose=True)["decoded"]["vout"] if o["scriptPubKey"].get("address") == wpkh_addr][0]
+        out = [{late_funder.getnewaddress(): Decimal("0.9")}]
+        assert late.signrawtransactionwithkey(late.createrawtransaction([{"txid": wtxid, "vout": wvout}], out), [wif])["complete"]
+        wpsbt = late.createpsbt([{"txid": wtxid, "vout": wvout}], out)
+        assert late.descriptorprocesspsbt(wpsbt, [descsum_create(f"wpkh({wif})")])["complete"]
+        p2mr_psbt = late.createpsbt([{"txid": txid, "vout": vout}], out)
+        mixed_raw = late.createrawtransaction([{"txid": wtxid, "vout": wvout}, {"txid": txid, "vout": vout}], [{late_funder.getnewaddress(): Decimal("1.9")}])
+
+        def refused():
+            assert_raises_rpc_error(-25, NODE_R12_ERROR, late.signrawtransactionwithkey, raw, [ec_wif])
+            assert_raises_rpc_error(-25, NODE_R12_ERROR, late.signrawtransactionwithkey, mixed_raw, [wif, ec_wif])
+            assert_raises_rpc_error(-25, NODE_R12_ERROR, late.descriptorprocesspsbt, p2mr_psbt, [descsum_create(mr_priv)])
+        refused()
+        # Activation is judged at tip+1: still refused with the tip at 498, accepted once the tip is 499.
+        self.gen(498 - late.getblockcount(), node=late)
+        refused()
+        self.gen(1, node=late)
+        assert_equal(late.getblockcount(), 499)
+        assert_equal(late.signrawtransactionwithkey(mixed_raw, [wif])["errors"][0]["txid"], txid)  # only the P2MR input is unsigned
+        late.signrawtransactionwithkey(raw, [ec_wif])  # no activation error (an EC key alone cannot complete a hybrid leaf)
+        res = late.descriptorprocesspsbt(p2mr_psbt, [descsum_create(mr_priv)])
+        assert res["complete"], res
+        late.sendrawtransaction(res["hex"])
 
 
 if __name__ == '__main__':
