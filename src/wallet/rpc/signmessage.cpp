@@ -76,7 +76,7 @@ RPCMethod signmessagebip322()
     return RPCMethod{
         "signmessagebip322",
         "Sign a message per BIP-322 with the wallet keys of an address (any address type the wallet can sign for,\n"
-        "including P2MR hybrid addresses). Returns the simple format (witness) where possible, else the full format." +
+        "including P2MR hybrid addresses). Returns the simple format (witness, prefixed \"smp\") where possible, else the full format (prefixed \"ful\")." +
           HELP_REQUIRING_PASSPHRASE,
         {
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The bitcoin address to sign for."},
@@ -102,6 +102,9 @@ RPCMethod signmessagebip322()
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
             }
             const CScript spk{GetScriptForDestination(dest)};
+            if (!pwallet->IsMine(spk)) {
+                throw JSONRPCError(RPC_WALLET_ERROR, "Address not found in wallet: " + EncodeDestination(dest));
+            }
 
             // Sign to_sign through the wallet's transaction signing path (same keys, same activation rules).
             const CMutableTransaction to_spend{BIP322ToSpend(BIP322MessageHash(self.Arg<std::string_view>("message")), spk)};

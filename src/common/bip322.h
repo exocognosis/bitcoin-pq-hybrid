@@ -32,11 +32,12 @@ enum class BIP322Result {
     INCONCLUSIVE,
 };
 
-/** Verify a BIP-322 signature (base64, simple = serialized witness stack, full = serialized to_sign transaction)
+/** Verify a BIP-322 signature (base64, simple = serialized witness stack, full = serialized to_sign transaction,
+ *  optionally prefixed "smp"/"ful"/"pof" per BIP-322 v2.1; unprefixed legacy input accepts either encoding)
  *  for spk and msg. Scripts are checked with WALLET_SCRIPT_VERIFY_FLAGS regardless of deployment status. */
 BIP322Result BIP322Verify(const CScript& spk, std::string_view msg, const std::string& sig_base64);
 
-/** Encode a signed to_sign as a BIP-322 signature: simple (witness only) when the input has no scriptSig, else full. */
+/** Encode a signed to_sign as a BIP-322 signature: simple (witness only) when the input has no scriptSig, else full, with the "smp"/"ful" variant prefix. */
 std::string BIP322EncodeSignature(const CMutableTransaction& to_sign);
 
 /** Sign msg for spk with provider (ProduceSignature, SIGHASH_DEFAULT-equivalent). Returns false if not completely signed. */

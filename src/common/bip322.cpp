@@ -47,12 +47,13 @@ CMutableTransaction BIP322ToSign(const CMutableTransaction& to_spend, const CScr
 std::string BIP322EncodeSignature(const CMutableTransaction& to_sign)
 {
     DataStream ss;
+    // BIP-322 v2.1: simple (witness only) is tagged "smp", full (whole to_sign) "ful".
     if (to_sign.vin.at(0).scriptSig.empty()) {
         ss << to_sign.vin[0].scriptWitness.stack;
-    } else {
-        ss << TX_WITH_WITNESS(to_sign);
+        return "smp" + EncodeBase64(ss);
     }
-    return EncodeBase64(ss);
+    ss << TX_WITH_WITNESS(to_sign);
+    return "ful" + EncodeBase64(ss);
 }
 
 bool BIP322Sign(const SigningProvider& provider, const CScript& spk, std::string_view msg, std::string& sig_base64_out)
@@ -72,13 +73,31 @@ bool BIP322Sign(const SigningProvider& provider, const CScript& spk, std::string
 
 BIP322Result BIP322Verify(const CScript& spk, std::string_view msg, const std::string& sig_base64)
 {
-    const auto raw{DecodeBase64(sig_base64)};
+    // Optional variant prefix; unprefixed (legacy) input accepts either encoding.
+    enum class Variant { ANY, SIMPLE, FULL } variant{Variant::ANY};
+    std::string_view b64{sig_base64};
+    if (b64.size() >= 3) {
+        const std::string_view tag{b64.substr(0, 3)};
+        if (tag == "smp") {
+            variant = Variant::SIMPLE;
+            b64.remove_prefix(3);
+        } else if (tag == "ful") {
+            variant = Variant::FULL;
+            b64.remove_prefix(3);
+        } else if (tag == "pof") {
+            // Proof of funds needs the UTXO set; only well-formed base64 is checked here.
+            b64.remove_prefix(3);
+            const auto pof_raw{DecodeBase64(b64)};
+            return pof_raw && !pof_raw->empty() ? BIP322Result::INCONCLUSIVE : BIP322Result::INVALID;
+        }
+    }
+    const auto raw{DecodeBase64(b64)};
     if (!raw || raw->empty()) return BIP322Result::INVALID;
 
     const CMutableTransaction to_spend{BIP322ToSpend(BIP322MessageHash(msg), spk)};
     CMutableTransaction to_sign;
     bool parsed{false};
-    {
+    if (variant != Variant::FULL) {
         // Simple format: the whole blob is exactly one serialized witness stack.
         CScriptWitness witness;
         try {
@@ -92,6 +111,7 @@ BIP322Result BIP322Verify(const CScript& spk, std::string_view msg, const std::s
         }
     }
     if (!parsed) {
+        if (variant == Variant::SIMPLE) return BIP322Result::INVALID;
         // Full format: the whole to_sign transaction.
         try {
             SpanReader r{*raw};

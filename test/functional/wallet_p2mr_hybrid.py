@@ -230,15 +230,20 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
             addr = node.deriveaddresses(self.mr_desc(w))[0]
             for msg in ["", "Hello World"]:
                 sig = w.signmessagebip322(addr, msg)
+                assert sig.startswith("smp"), sig
                 for n in (node, verifier):
                     assert_equal(n.verifymessagebip322(addr, sig, msg), True)
+                    # Legacy unprefixed form still verifies; a "ful" tag on a simple payload does not.
+                    assert_equal(n.verifymessagebip322(addr, sig[3:], msg), True)
+                    assert_equal(n.verifymessagebip322(addr, "ful" + sig[3:], msg), False)
                 assert_equal(verifier.verifymessagebip322(addr, sig, msg + "x"), False)
             # A different hybrid address does not accept the signature.
             other = node.get_wallet_rpc("t1_87" if name == "t1_44" else "t1_44")
             other_addr = node.deriveaddresses(self.mr_desc(other))[0]
             assert_equal(verifier.verifymessagebip322(other_addr, sig, msg), False)
         # Wallet cannot sign for an address it does not own.
-        assert_raises_rpc_error(-5, "Signing failed", node.get_wallet_rpc("t1_44").signmessagebip322, self.funder.getnewaddress(), "m")
+        foreign = self.funder.getnewaddress()
+        assert_raises_rpc_error(-4, "Address not found in wallet: " + foreign, node.get_wallet_rpc("t1_44").signmessagebip322, foreign, "m")
         assert_raises_rpc_error(-5, "Invalid address", node.get_wallet_rpc("t1_44").signmessagebip322, "notanaddress", "m")
         assert_raises_rpc_error(-5, "Invalid address", verifier.verifymessagebip322, "notanaddress", sig, "m")
         # Legacy signmessage is untouched: P2MR addresses do not refer to a key.

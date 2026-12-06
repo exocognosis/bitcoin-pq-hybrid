@@ -111,7 +111,7 @@ BOOST_AUTO_TEST_CASE(guide)
     RequireAll(GUIDE, doc, {
         "`" + Hex2(PSBT_P2MR_PARAM_MLDSA44) + "`", "`" + Hex2(PSBT_P2MR_PARAM_MLDSA87) + "`", "blank=true",
         "createwallet wallet_name=t1_44 blank=true", "createwallet wallet_name=deposit blank=true", "two different keys",
-        "signmessagebip322", "verifymessagebip322", "smp", "INVALID",
+        "signmessagebip322", "verifymessagebip322", "smp", "INVALID", "Address not found in wallet",
     });
 }
 

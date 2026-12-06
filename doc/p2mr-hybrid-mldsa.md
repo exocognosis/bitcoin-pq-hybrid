@@ -150,8 +150,10 @@ bitcoin-cli -rpcwallet=t1_44 signmessagebip322 "<address>" "message"
 bitcoin-cli verifymessagebip322 "<address>" "<signature>" "message"
 ```
 
-Verification needs no wallet. Known limitations: signatures are currently emitted WITHOUT the
-BIP-322 v2.1 `smp`/`ful`/`pof` prefix, which other software may not accept. A proof with only one of the two
+Verification needs no wallet. Hybrid proofs are emitted in the BIP-322 v2.1 simple format with the `smp`
+prefix (the witness alone suffices, since scriptSig is empty); `verifymessagebip322` accepts `smp`/`ful`
+prefixed proofs and legacy unprefixed ones (`pof` proofs of funds are INCONCLUSIVE offline). Signing for an
+address the wallet does not own fails with "Address not found in wallet". Known limitations: a proof with only one of the two
 signatures (Schnorr or ML-DSA) is INVALID. `signmessagebip322` signs with nSequence 0, so it never
 satisfies a delayed leaf: a wallet holding only recovery keys cannot produce BIP-322 proofs. Legacy `signmessage` is unchanged and rejects P2MR addresses.
 
