@@ -17,6 +17,7 @@
 """
 
 import hashlib
+import os
 import re
 import subprocess
 from decimal import Decimal
@@ -175,11 +176,33 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         self.gen(1)
         return txid
 
+    def test_guide_vectors(self):
+        self.log.info("doc/p2mr-hybrid-mldsa.md literal vectors import and derive the documented addresses")
+        node = self.nodes[0]
+        with open(os.path.join(self.config["environment"]["SRCDIR"], "doc", "p2mr-hybrid-mldsa.md"), encoding="utf-8") as f:
+            doc = f.read()
+        descs = re.findall(r"mr\(hybrid\(\[[0-9a-f]{8}/[^ \"'`]*tprv[^ \"'`]*\)\)#[a-z0-9]{8}", doc)
+        assert_equal(len(descs), 3)
+        for i, desc in enumerate(descs):
+            assert node.getdescriptorinfo(desc)["checksum"] == desc.split("#")[1]
+            name = f"guide_vec{i}"
+            node.createwallet(name, blank=True)
+            w = node.get_wallet_rpc(name)
+            req = {"desc": desc, "timestamp": "now"}
+            if "/0/*" in desc:
+                req["range"] = [0, 4]
+            assert w.importdescriptors([req])[0]["success"]
+            pub = w.listdescriptors()["descriptors"][0]["desc"]
+            addrs = node.deriveaddresses(pub, [0, 4]) if "/0/*" in desc else node.deriveaddresses(pub)
+            for a in addrs:
+                assert a in doc, a
+
     def run_test(self):
         self.fee_log = []
         node = self.nodes[0]
         self.gen(101)
         self.funder = node.get_wallet_rpc(self.default_wallet_name)
+        self.test_guide_vectors()
         self.test_seed_mode()
         self.test_bip322()
         self.test_deposit_scheme()

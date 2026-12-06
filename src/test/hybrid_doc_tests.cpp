@@ -4,6 +4,7 @@
 
 #include <key_mldsa.h>
 #include <psbt.h>
+#include <script/descriptor.h>
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <test/util/setup_common.h>
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <regex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -113,6 +115,19 @@ BOOST_AUTO_TEST_CASE(guide)
         "createwallet wallet_name=t1_44 blank=true", "createwallet wallet_name=deposit blank=true", "two different keys",
         "signmessagebip322", "verifymessagebip322", "smp", "INVALID", "Address not found in wallet",
     });
+}
+
+// Literal regtest descriptors in the guide must carry valid checksums.
+BOOST_AUTO_TEST_CASE(guide_vector_checksums)
+{
+    const std::string doc{Doc(GUIDE)};
+    const std::regex re{"(mr\\(hybrid\\(\\[[0-9a-f]{8}/[^ \"'`]*tprv[^ \"'`]*\\)\\))#([a-z0-9]{8})"};
+    size_t found{0};
+    for (std::sregex_iterator it{doc.begin(), doc.end(), re}, end; it != end; ++it) {
+        ++found;
+        BOOST_CHECK_EQUAL(GetDescriptorChecksum((*it)[1].str()), (*it)[2].str());
+    }
+    BOOST_CHECK_EQUAL(found, 3U); // t1_44, one-seed and deposit examples
 }
 
 // Every error string the docs quote must be in the docs AND in the source it comes from.

@@ -32,8 +32,8 @@ implementation follow this guide.
 - **No new address type.** Create addresses with `importdescriptors` (non-active, ranged EC key plus
   fixed ML-DSA key), then `deriveaddresses` or `listdescriptors`.
 - In the examples the EC account `tprv` (at `86h/1h/0h`, master A) and the ML-DSA master `tprv` (master B, root of `9360h/...`) are two different keys.
-- Examples use regtest values from `test/functional/wallet_p2mr_hybrid.py`. `tprv...` and `tpub...`
-  stand for keys you generate; `fp` is the 8-hex-digit master fingerprint.
+- The wallet examples below use literal regtest values (see "Test-only regtest vectors"). Elsewhere `tprv...`
+  and `tpub...` stand for keys you generate and `fp` is the 8-hex-digit master fingerprint.
 
 ## Custody modes (ranked)
 
@@ -57,18 +57,24 @@ Worked example, dedicated seed: the EC account `tprv` comes from master A at `86
 key comes from master B at `9360h/1h/0h` (ML-DSA-44 would use `9360h/0h/0h`). `fp` is master A's
 fingerprint; the ML-DSA key's origin carries master B's fingerprint.
 
+Test-only regtest vectors (two throwaway masters published here, derived from the seeds `p2mr-hybrid-doc-master-A (test only)` and `...-B`; **never reuse them anywhere else**). Run on a fresh `bitcoind -regtest` (MLDSA_HYBRID is active from height 1 on regtest); the
+descriptor checksums validate with `getdescriptorinfo`:
+
 ```
 bitcoin-cli -named createwallet wallet_name=t1_44 blank=true   # truly blank wallet: Rule B
 bitcoin-cli -rpcwallet=t1_44 importdescriptors '[{"desc":
-  "mr(hybrid([fpA/86h/1h/0h]tprvA.../0/0,mldsa87(tprvB.../9360h/1h/0h)))#checksum",
+  "mr(hybrid([1e319cd8/86h/1h/0h]tprv8fhHdCPL49QKSMbkJXFUSwN9KH6wbgRpa37Cimaw75ZenTv5MqBWXrXsagUpQiCjaGYwQqUhrJtTsHEXTmrYPiPDpV7ijPKSZonpBUVSatn/0/0,mldsa87(tprv8ZgxMBicQKsPdYSTkmj6wmyM9bJqSrwK3qZVU5irRBiBZ79BdmKoX1rsQEpwqWPLjPkiVV9kCztEWRaHtLAyvZJduQ7jejF3E3sv7Z3U7G3/9360h/1h/0h)))#mxeu09un",
   "timestamp":"now"}]'
-bitcoin-cli -rpcwallet=t1_44 listdescriptors             # public form: mldsa87([fpB/9360h/1h/0h]hex)
-bitcoin-cli deriveaddresses "<public descriptor>"
+# -> [{"success": true}]
+PUB=$(bitcoin-cli -rpcwallet=t1_44 listdescriptors | jq -r '.descriptors[0].desc')   # public form: mldsa87([d7a2c9a2/9360h/1h/0h]<2592-byte hex>)
+bitcoin-cli deriveaddresses "$PUB"
+# -> ["bcrt1z8sxj0csczulf8f3zqs3sdxj6twqes2p2x04ne47ugxvqfx26c8jsx3s5ya"]
 ```
 
 One-seed form (mode 3, not recommended): both keys under the same master, e.g.
-`mr(hybrid([fp/86h/1h/0h]tprv.../0/0,mldsa44(tprv.../9360h/0h/0h)))`; here the `tprv` of the ML-DSA key
-is the master itself, so the R13 condition applies to that master.
+`mr(hybrid([1e319cd8/86h/1h/0h]tprv8fhHdCPL49QKSMbkJXFUSwN9KH6wbgRpa37Cimaw75ZenTv5MqBWXrXsagUpQiCjaGYwQqUhrJtTsHEXTmrYPiPDpV7ijPKSZonpBUVSatn/0/0,mldsa44(tprv8ZgxMBicQKsPdp9oGEh14x3h3VzSpw2jg45c5ABAXDrmAkAyhRWyNrDesoGYyyknQuBWX8yYr7sJrYJrUjrqzMuC4rYFabXTUdet5yQda3A/9360h/0h/0h)))#8wm9vhe8`
+(address `bcrt1zqyy7srtyyw8plkxw3zqrk4a745z2enuekprs43s0d3uptkqnhlxs39nqdr`); here the `tprv` of the ML-DSA key is the master itself, so the R13
+condition applies to that master.
 
 Rules: a single leaf is never a depth-0 tree: `mr()` adds the `OP_RETURN` sibling itself. Recovery
 delays are safe values only: 1..65535 blocks or 512-second units (bit 31 and ignored bits are
@@ -84,9 +90,11 @@ One ML-DSA key per account, a fresh EC key per address:
 
 ```
 bitcoin-cli -named createwallet wallet_name=deposit blank=true
-bitcoin-cli -rpcwallet=deposit importdescriptors '[{"desc":"mr(hybrid([fpA/86h/1h/0h]tprvA.../0/*,mldsa44(tprvB.../9360h/0h/0h)))#checksum",
+bitcoin-cli -rpcwallet=deposit importdescriptors '[{"desc":"mr(hybrid([1e319cd8/86h/1h/0h]tprv8fhHdCPL49QKSMbkJXFUSwN9KH6wbgRpa37Cimaw75ZenTv5MqBWXrXsagUpQiCjaGYwQqUhrJtTsHEXTmrYPiPDpV7ijPKSZonpBUVSatn/0/*,mldsa44(tprv8ZgxMBicQKsPdYSTkmj6wmyM9bJqSrwK3qZVU5irRBiBZ79BdmKoX1rsQEpwqWPLjPkiVV9kCztEWRaHtLAyvZJduQ7jejF3E3sv7Z3U7G3/9360h/0h/0h)))#65yl50mh",
   "timestamp":"now","range":[0,4]}]'
-deriveaddresses "<public descriptor>" "[0,4]"
+PUB=$(bitcoin-cli -rpcwallet=deposit listdescriptors | jq -r '.descriptors[0].desc')
+bitcoin-cli deriveaddresses "$PUB" "[0,4]"
+# -> ["bcrt1zmsddjed0wher2pj2gmlym09nfzumvssywd2u2ks9agylwhuaxgpqdfdhhy", "bcrt1zupkxh2d9n3ch8hnn04avd2f7gmjz6pj0vpqujcytnjmkzm5ku6fq22h3jh", "bcrt1zmel2ndhs9tryzharnwerkzgt3hfd2yh2zm3lzs4qysv3qgpe9ptq342f0f", "bcrt1zv4vz66r0kf3tqeut3n975rejg0cd0uyt75cemtxgvk0lmulfsshqj0jpda", "bcrt1z5ysxf6zc4fmfdxrm8ec5a7pvulj95le553yvru6lwk9xn5w5qhcqjhf7h5"]
 ```
 
 Each address has a distinct leaf, so addresses stay unique. Privacy trade-off: spends of the same

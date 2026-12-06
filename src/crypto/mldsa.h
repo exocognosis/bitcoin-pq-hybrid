@@ -7,8 +7,8 @@
 
 #include <uint256.h>
 
-#include <cstddef>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
