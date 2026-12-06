@@ -202,9 +202,12 @@ Ruling (coordinator, commit 347866317) — final values:
   (`mldsa44_*`, `mldsa87_*`), configured by `src/crypto/mldsa_config.h`, with Bitcoin Core's hardening and sanitizer
   flags (`core_interface` compile options, `sanitize_interface`; not `warn_interface`).
 - CMake option `WITH_MLDSA_NATIVE_BACKEND` selects mldsa-native's assembly backends: AArch64 NEON (arith + Keccak) and
-  x86-64 AVX2 (arith + Keccak-x4, dispatched at run time by CPUID/XGETBV; no `-mavx2`). Default ON for x86-64 and
-  Apple AArch64; OFF (portable C) for non-Apple AArch64 (the asm has no BTI landing pads), Windows, MSVC, universal
-  macOS builds and MemorySanitizer. `-DWITH_MLDSA_NATIVE_BACKEND=OFF` gives the portable C build.
+  x86-64 AVX2 (arith + Keccak-x4, dispatched at run time by CPUID/XGETBV; no `-mavx2`). It is **opt-in, default OFF on
+  every platform** (portable C). ML-DSA verification is consensus-critical: enabling the native backend risks
+  consensus divergence until there is (a) a differential fuzz target comparing native and portable accept/reject
+  results (native built under a separate namespace prefix) and (b) CI on x86-64 with and without AVX2 and on Linux
+  AArch64. Use `-DWITH_MLDSA_NATIVE_BACKEND=ON` for benchmarking only. Forcing it ON is also not recommended on
+  non-Apple AArch64 (the asm has no BTI landing pads), Windows or with MemorySanitizer.
 - Wrapper: `src/crypto/mldsa.{h,cpp}`; context string `BTC/P2MR/MLDSA/v1`, message = 32-byte sighash.
 - KATs: `src/test/data/mldsa_kat.json`, 15 vectors per set from NIST ACVP-Server `ML-DSA-sigVer-FIPS204`
   (external interface, pure, with context; 3 valid + 12 invalid each).
@@ -217,12 +220,13 @@ Ruling (coordinator, commit 347866317) — final values:
 | 79,387.77 | 12,596.40 | `MLDSA87Verify` |
 | 20,053.69 | 49,866.13 | `SchnorrVerify` |
 
-### Native backend vs portable C (issue #8)
+### Opt-in native backend vs portable C (issue #8)
 
 `bench_bitcoin -filter='MLDSA(44|87)Verify|HybridWorstBlockMLDSA(44|87)' -min-time=2000`, Apple silicon (arm64),
 RelWithDebInfo, single thread. "Before" is the previous build (portable C, vendored C without Bitcoin Core's hardening
-flags); "portable" is `-DWITH_MLDSA_NATIVE_BACKEND=OFF` with hardening; "native" is the default arm64 build (NEON +
-SHA3 Keccak assembly) with hardening.
+flags); "portable" is the default build (`WITH_MLDSA_NATIVE_BACKEND=OFF`) with hardening; "native" is the opt-in
+`-DWITH_MLDSA_NATIVE_BACKEND=ON` arm64 build (NEON + SHA3 Keccak assembly) with hardening. Not for production use
+until the differential fuzzing and CI described above exist.
 
 | benchmark | before | portable (hardened) | native (hardened) | speedup vs portable |
 | :--- | ---: | ---: | ---: | ---: |
@@ -232,7 +236,7 @@ SHA3 Keccak assembly) with hardening.
 | `HybridWorstBlockMLDSA87` (ms/block) | 43.9 | 44.4 | 18.7 | 2.4x |
 
 The hardening flags cost about 1-2%. The consensus budget analysis below keeps the portable C numbers, since nodes
-built without the backend (MSVC, non-Apple AArch64 default, `OFF`) validate at that speed. x86-64 AVX2 numbers have
+use the portable path by default. x86-64 AVX2 numbers have
 not been measured on real x86-64 hardware.
 
 ## Worst-case block validation and budget tuning (Task 9)

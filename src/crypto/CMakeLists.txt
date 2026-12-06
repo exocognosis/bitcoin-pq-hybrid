@@ -66,20 +66,16 @@ if(NOT MSVC)
     endif()
   endif()
 endif()
-# Default ON only where the result is known not to weaken the binary:
+# Default OFF everywhere (opt-in, e.g. for benchmarking). ML-DSA verification
+# is consensus-critical; until native and portable accept/reject results are
+# compared by a differential fuzz target and CI covers x86-64 (with and without
+# AVX2) and Linux AArch64, enabling it risks consensus divergence. Also note:
 # - non-Apple AArch64: the backend's assembly carries no BTI landing pads or
 #   GNU property note, so linking it would silently drop BTI
 #   (-mbranch-protection=standard) for the whole executable;
 # - Windows: the assembly path has not been tested with mingw-w64;
 # - MemorySanitizer: assembly writes are not instrumented (false positives).
-# Each can still be forced ON explicitly.
-set(mldsa_native_default OFF)
-if(mldsa_native_arch AND NOT WIN32 AND NOT SANITIZERS MATCHES "memory")
-  if(mldsa_native_arch STREQUAL "x86_64" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    set(mldsa_native_default ON)
-  endif()
-endif()
-option(WITH_MLDSA_NATIVE_BACKEND "Use mldsa-native's AArch64 (NEON) / x86-64 (AVX2) assembly backends." ${mldsa_native_default})
+option(WITH_MLDSA_NATIVE_BACKEND "Use mldsa-native's AArch64 (NEON) / x86-64 (AVX2) assembly backends (opt-in; consensus-divergence risk, see doc/p2mr-hybrid-mldsa.md)." OFF)
 if(WITH_MLDSA_NATIVE_BACKEND AND NOT mldsa_native_arch)
   message(FATAL_ERROR "WITH_MLDSA_NATIVE_BACKEND requested, but no mldsa-native backend is available for this target/toolchain.")
 endif()
@@ -95,6 +91,9 @@ endif()
 # -D_FORTIFY_SOURCE=3, -fstack-clash-protection, -fcf-protection=full,
 # -mbranch-protection, ...) plus sanitize_interface and the per-config
 # interfaces, but not warn_interface (C++-oriented warnings for our own code).
+# NOTE: core_interface's options are copied when this file is processed
+# (get_target_property, not a link), so anything added to core_interface
+# after add_subdirectory(src) will not reach the mldsa objects.
 add_library(mldsa_native_interface INTERFACE)
 foreach(prop IN ITEMS INTERFACE_COMPILE_OPTIONS INTERFACE_COMPILE_DEFINITIONS)
   get_target_property(mldsa_core_${prop} core_interface ${prop})
