@@ -250,6 +250,34 @@ BOOST_AUTO_TEST_CASE(t2_2of3)
     BOOST_CHECK_EQUAL(GetSerializeSize(w3), GetSerializeSize(w));
 }
 
+BOOST_AUTO_TEST_CASE(t2_mixed_paramsets_dummy_size)
+{
+    // 2-of-3 with keys [44, 44, 87]. A real spend by a and c carries an ML-DSA-87 signature; size estimates made by a
+    // wallet that knows all three keys (or by the maximum creator) must not assume the first two slots sign.
+    // Found by the hybrid_sign_verify fuzz target.
+    const HybridKeyPair a{1, mldsa::ParamSet::MLDSA44}, b{2, mldsa::ParamSet::MLDSA44}, c{3, mldsa::ParamSet::MLDSA87};
+    const CScript leaf{Leaf(2, {&a, &b, &c})};
+    const Tree t{MakeTree({leaf})};
+
+    FlatSigningProvider signer;
+    AddKeys(signer, a);
+    AddKeys(signer, c);
+    AddTree(signer, t);
+    const auto real{SignAndVerify(t, signer)};
+    BOOST_CHECK_EQUAL(real.at(0).size(), mldsa::MLDSA87_SIG_SIZE); // pq c
+
+    FlatSigningProvider all;
+    AddKeys(all, a);
+    AddKeys(all, b);
+    AddKeys(all, c);
+    AddTree(all, t);
+    const size_t real_size{GetSerializeSize(real)};
+    BOOST_CHECK_GE(GetSerializeSize(DummyWitness(t, all, DUMMY_SIGNATURE_CREATOR)), real_size);
+    BOOST_CHECK_GE(GetSerializeSize(DummyWitness(t, all, DUMMY_MAXIMUM_SIGNATURE_CREATOR)), real_size);
+    // A wallet that only knows a and c estimates exactly what it will sign.
+    CheckDummySizes(t, signer, real);
+}
+
 BOOST_AUTO_TEST_CASE(t3_primary_and_recovery)
 {
     const HybridKeyPair prim{1, mldsa::ParamSet::MLDSA44}, rec{2, mldsa::ParamSet::MLDSA87};
