@@ -7,11 +7,12 @@
 
 #include <addresstype.h>
 #include <coins.h>
+#include <consensus/amount.h>
 #include <crypto/mldsa.h>
 #include <crypto/sha256.h>
-#include <consensus/amount.h>
 #include <hash.h>
 #include <key.h>
+#include <key_mldsa.h>
 #include <musig.h>
 #include <policy/policy.h>
 #include <prevector.h>
@@ -32,9 +33,11 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <span>
 #include <string>
 

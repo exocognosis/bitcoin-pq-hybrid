@@ -14,14 +14,16 @@
 #include <consensus/validation.h>
 #include <crypto/mldsa.h>
 #include <key.h>
+#include <prevector.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/interpreter.h>
 #include <script/script.h>
+#include <script/script_error.h>
 #include <script/signingprovider.h>
-#include <script/solver.h>
 #include <script/verify_flags.h>
 #include <serialize.h>
+#include <span.h>
 #include <uint256.h>
 #include <util/check.h>
 
@@ -29,8 +31,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <map>
+#include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {

@@ -5,7 +5,9 @@
 #include <crypto/mldsa.h>
 
 #include <support/cleanse.h>
+#include <uint256.h>
 
+#include <cstdint>
 #include <cstring>
 
 // NOTE: bitcoin_crypto must stay standalone: do not include util/ or support/ headers here (support/cleanse is
@@ -15,11 +17,8 @@
 // namespace prefix (mldsa44_*, mldsa87_*), included once per parameter set.
 #define MLD_CONFIG_FILE "crypto/mldsa_config.h"
 #define MLD_CONFIG_PARAMETER_SET 44
-#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep (first parameter set)
-#undef MLD_H
-#undef MLD_CONFIG_PARAMETER_SET
-#define MLD_CONFIG_PARAMETER_SET 87
-#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep (second parameter set)
+#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep
+#include <crypto/mldsa_native87.h> // IWYU pragma: keep
 
 static_assert(MLDSA44_PUBLICKEYBYTES == mldsa::MLDSA44_PUBKEY_SIZE);
 static_assert(MLDSA44_BYTES == mldsa::MLDSA44_SIG_SIZE);

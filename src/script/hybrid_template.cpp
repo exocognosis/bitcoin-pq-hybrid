@@ -5,8 +5,12 @@
 #include <script/hybrid_template.h>
 
 #include <crypto/mldsa.h>
+#include <primitives/transaction.h>
 
+#include <compare>
 #include <limits>
+#include <span>
+#include <utility>
 
 namespace {
 

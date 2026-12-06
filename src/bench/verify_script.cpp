@@ -7,6 +7,7 @@
 #include <coins.h>
 #include <key.h>
 #include <policy/policy.h>
+#include <prevector.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/interpreter.h>
@@ -18,7 +19,6 @@
 #include <span.h>
 #include <test/util/transaction_utils.h>
 #include <uint256.h>
-#include <util/check.h>
 #include <util/translation.h>
 
 #include <cassert>

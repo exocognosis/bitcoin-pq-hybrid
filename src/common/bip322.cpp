@@ -7,13 +7,18 @@
 #include <hash.h>
 #include <policy/policy.h>
 #include <script/interpreter.h>
+#include <script/script.h>
+#include <script/script_error.h>
 #include <script/sign.h>
-#include <script/signingprovider.h>
+#include <script/verify_flags.h>
+#include <serialize.h>
 #include <streams.h>
 #include <util/strencodings.h>
 
 #include <exception>
 #include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
 uint256 BIP322MessageHash(std::string_view msg)

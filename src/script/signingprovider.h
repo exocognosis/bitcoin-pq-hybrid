@@ -9,7 +9,6 @@
 #include <addresstype.h>
 #include <attributes.h>
 #include <key.h>
-#include <key_mldsa.h>
 #include <pubkey.h>
 #include <script/keyorigin.h>
 #include <script/script.h>
@@ -29,6 +28,7 @@
 #include <vector>
 
 class MuSig2SecNonce;
+class CMLDSAKey;
 
 struct ShortestVectorFirstComparator
 {

@@ -5,14 +5,12 @@
 #ifndef BITCOIN_CRYPTO_MLDSA_H
 #define BITCOIN_CRYPTO_MLDSA_H
 
-#include <uint256.h>
-
-#include <array>
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
+
+class uint256;
 
 /** FIPS 204 ML-DSA (vendored mldsa-native; portable C or native backend, see WITH_MLDSA_NATIVE_BACKEND). */
 namespace mldsa {

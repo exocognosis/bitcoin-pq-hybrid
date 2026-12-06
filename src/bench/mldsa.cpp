@@ -2,13 +2,17 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
-#include <bench/bench.h>
 #include <crypto/mldsa.h>
+
+#include <bench/bench.h>
 #include <key.h>
 #include <pubkey.h>
 #include <uint256.h>
 
 #include <array>
+#include <cassert>
+#include <optional>
+#include <span>
 #include <vector>
 
 static void MLDSAVerify(benchmark::Bench& bench, mldsa::ParamSet ps)

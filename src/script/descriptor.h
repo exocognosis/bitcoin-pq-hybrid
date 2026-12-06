@@ -7,6 +7,7 @@
 
 #include <outputtype.h>
 #include <pubkey.h>
+#include <script/keyorigin.h>
 #include <script/signingprovider.h>
 #include <uint256.h>
 
@@ -21,8 +22,6 @@
 #include <vector>
 
 class CScript;
-class SigningProvider;
-struct FlatSigningProvider;
 
 using ExtPubKeyMap = std::unordered_map<uint32_t, CExtPubKey>;
 

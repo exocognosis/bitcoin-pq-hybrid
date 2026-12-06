@@ -36,7 +36,9 @@
 #include <util/vector.h>
 
 #include <algorithm>
+#include <array>
 #include <compare>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>

@@ -6,13 +6,14 @@
 #define BITCOIN_COMMON_BIP322_H
 
 #include <primitives/transaction.h>
-#include <script/script.h>
 #include <uint256.h>
 
 #include <string>
 #include <string_view>
 
 class SigningProvider;
+class CScript;
+struct CScriptWitness;
 
 /** BIP-322 generic signed message support (simple and full formats). */
 

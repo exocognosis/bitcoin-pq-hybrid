@@ -3,18 +3,16 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <rpc/register.h> // IWYU pragma: associated
-
 #include <addresstype.h>
 #include <base58.h>
 #include <chain.h>
 #include <coins.h>
 #include <common/types.h>
 #include <consensus/amount.h>
+#include <consensus/params.h>
 #include <core_io.h>
 #include <crypto/common.h>
 #include <crypto/hex_base.h>
-#include <deploymentstatus.h>
 #include <hash.h>
 #include <index/txindex.h>
 #include <kernel/chainparams.h>
@@ -33,6 +31,7 @@
 #include <random.h>
 #include <rpc/protocol.h>
 #include <rpc/rawtransaction_util.h>
+#include <rpc/register.h> // IWYU pragma: associated
 #include <rpc/request.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>

@@ -7,7 +7,6 @@
 #define BITCOIN_SCRIPT_INTERPRETER_H
 
 #include <consensus/amount.h>
-#include <crypto/mldsa.h>
 #include <hash.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
@@ -26,6 +25,9 @@
 
 class CPubKey;
 class XOnlyPubKey;
+namespace mldsa {
+enum class ParamSet;
+} // namespace mldsa
 
 /** Signature hash types/flags */
 enum
