@@ -254,12 +254,14 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
             for msg in ["", "Hello World"]:
                 sig = w.signmessagebip322(addr, msg)
                 assert sig.startswith("smp"), sig
+                # Named args: with --usecli a long ML-DSA-87 signature sends the args
+                # through -stdin, where a trailing empty positional message is lost.
                 for n in (node, verifier):
-                    assert_equal(n.verifymessagebip322(addr, sig, msg), True)
+                    assert_equal(n.verifymessagebip322(address=addr, signature=sig, message=msg), True)
                     # Legacy unprefixed form still verifies; a "ful" tag on a simple payload does not.
-                    assert_equal(n.verifymessagebip322(addr, sig[3:], msg), True)
-                    assert_equal(n.verifymessagebip322(addr, "ful" + sig[3:], msg), False)
-                assert_equal(verifier.verifymessagebip322(addr, sig, msg + "x"), False)
+                    assert_equal(n.verifymessagebip322(address=addr, signature=sig[3:], message=msg), True)
+                    assert_equal(n.verifymessagebip322(address=addr, signature="ful" + sig[3:], message=msg), False)
+                assert_equal(verifier.verifymessagebip322(address=addr, signature=sig, message=msg + "x"), False)
             # A different hybrid address does not accept the signature.
             other = node.get_wallet_rpc("t1_87" if name == "t1_44" else "t1_44")
             other_addr = node.deriveaddresses(self.mr_desc(other))[0]

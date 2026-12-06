@@ -13,7 +13,12 @@
 #include <boost/test/unit_test.hpp>
 
 #include <array>
+#include <cstddef>
 #include <vector>
+
+#ifndef WIN32
+#include <pthread.h>
+#endif
 
 using namespace mldsa;
 
@@ -177,5 +182,50 @@ BOOST_AUTO_TEST_CASE(sign_deterministic_matches_python)
         }
     }
 }
+
+#ifndef WIN32
+namespace {
+void* SignOnSmallStack(void* arg)
+{
+    bool& ok{*static_cast<bool*>(arg)};
+    ok = true;
+    for (const auto ps : {ParamSet::MLDSA44, ParamSet::MLDSA87}) {
+        const uint256 seed{uint256::FromHex("a1a2a3a4a5a6a7a8a9b0b1b2b3b4b5b6b7b8b9c0c1c2c3c4c5c6c7c8c9d0d1d2").value()};
+        std::vector<unsigned char> pk, sig;
+        std::vector<unsigned char> sk(SecretKeySize(ps));
+        const uint256 msg{uint256::ONE};
+        ok = ok && KeyGenFromSeed(ps, std::span<const unsigned char, 32>{seed.begin(), 32}, pk, sk) &&
+             Sign(ps, sk, msg, std::array<unsigned char, 32>{}, sig) && Verify(ps, pk, sig, msg);
+    }
+    return nullptr;
+}
+} // namespace
+
+// musl gives new threads a 128 KiB stack by default, and RPC/wallet threads
+// sign with ML-DSA-87. The large mldsa-native buffers must live on the heap.
+BOOST_AUTO_TEST_CASE(sign_on_musl_sized_thread_stack)
+{
+    // Sanitizer instrumentation inflates stack frames, so give those builds more room.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#define MLDSA_TEST_SANITIZED
+#endif
+#endif
+#ifdef MLDSA_TEST_SANITIZED
+    constexpr size_t STACK_SIZE{1024 * 1024};
+#else
+    constexpr size_t STACK_SIZE{128 * 1024};
+#endif
+    pthread_attr_t attr;
+    BOOST_REQUIRE_EQUAL(pthread_attr_init(&attr), 0);
+    BOOST_REQUIRE_EQUAL(pthread_attr_setstacksize(&attr, STACK_SIZE), 0);
+    bool ok{false};
+    pthread_t thread;
+    BOOST_REQUIRE_EQUAL(pthread_create(&thread, &attr, SignOnSmallStack, &ok), 0);
+    BOOST_REQUIRE_EQUAL(pthread_join(thread, nullptr), 0);
+    pthread_attr_destroy(&attr);
+    BOOST_CHECK(ok);
+}
+#endif // WIN32
 
 BOOST_AUTO_TEST_SUITE_END()

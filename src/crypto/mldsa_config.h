@@ -26,6 +26,27 @@
 #define MLD_CONFIG_MULTILEVEL_BUILD
 #define MLD_CONFIG_NO_RANDOMIZED_API
 
+/* Put the large signing/keygen buffers on the heap. On the stack, ML-DSA-87
+ * needs ~100 KiB in unoptimized builds, which overflows the 128 KiB default
+ * thread stack on musl when an RPC/wallet thread signs. mldsa-native zeroizes
+ * each buffer before MLD_CUSTOM_FREE and handles a NULL allocation. */
+#define MLD_CONFIG_CUSTOM_ALLOC_FREE
+#if !defined(__ASSEMBLER__)
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Defined in crypto/mldsa.cpp: 64-byte aligned, returns NULL on failure.
+ * (The C sources build as C99, which has no aligned_alloc.) */
+void* bitcoin_mldsa_alloc(size_t size);
+void bitcoin_mldsa_free(void* ptr);
+#ifdef __cplusplus
+}
+#endif
+#define MLD_CUSTOM_ALLOC(v, T, N) T* (v) = (T*)bitcoin_mldsa_alloc(sizeof(T) * (N))
+#define MLD_CUSTOM_FREE(v, T, N) bitcoin_mldsa_free(v)
+#endif /* !__ASSEMBLER__ */
+
 #if defined(BITCOIN_MLDSA_NATIVE_BACKEND)
 #define MLD_CONFIG_USE_NATIVE_BACKEND_ARITH
 #define MLD_CONFIG_USE_NATIVE_BACKEND_FIPS202

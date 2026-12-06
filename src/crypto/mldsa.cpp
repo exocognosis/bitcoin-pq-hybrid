@@ -4,11 +4,13 @@
 
 #include <crypto/mldsa.h>
 
+#include <crypto/mldsa_config.h>
 #include <support/cleanse.h>
 #include <uint256.h>
 
 #include <cstdint>
 #include <cstring>
+#include <new>
 
 // NOTE: bitcoin_crypto must stay standalone: do not include util/ or support/ headers here (support/cleanse is
 // compiled into bitcoin_crypto itself, like for chacha20.cpp).
@@ -24,6 +26,20 @@ static_assert(MLDSA44_PUBLICKEYBYTES == mldsa::MLDSA44_PUBKEY_SIZE);
 static_assert(MLDSA44_BYTES == mldsa::MLDSA44_SIG_SIZE);
 static_assert(MLDSA87_PUBLICKEYBYTES == mldsa::MLDSA87_PUBKEY_SIZE);
 static_assert(MLDSA87_BYTES == mldsa::MLDSA87_SIG_SIZE);
+
+namespace {
+constexpr std::align_val_t MLDSA_ALLOC_ALIGN{64};
+} // namespace
+
+extern "C" void* bitcoin_mldsa_alloc(size_t size)
+{
+    return ::operator new(size, MLDSA_ALLOC_ALIGN, std::nothrow);
+}
+
+extern "C" void bitcoin_mldsa_free(void* ptr)
+{
+    ::operator delete(ptr, MLDSA_ALLOC_ALIGN);
+}
 
 namespace mldsa {
 namespace {
