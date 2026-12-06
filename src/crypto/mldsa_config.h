@@ -40,7 +40,7 @@
 #define MLD_CONFIG_CUSTOM_CAPABILITY_FUNC
 #if !defined(__ASSEMBLER__)
 #include <cpuid.h>
-#include "../mldsa/mldsa/src/sys.h" /* mld_sys_cap; config-independent */
+#include <mldsa/mldsa/src/sys.h> /* mld_sys_cap; config-independent */
 
 /* 0 = unknown, 1 = AVX2 usable, 2 = not usable. Racing first calls compute
  * the same value, and relaxed atomics keep that well-defined. */

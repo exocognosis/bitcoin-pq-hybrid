@@ -745,7 +745,7 @@ static bool SignHybridLeaf(const SigningProvider& provider, const BaseSignatureC
     }
     for (size_t i = 0; i < n; ++i) {
         valtype sig;
-        if (use_pq[i] && CreateHybridMLDSASig(creator, sigdata, provider, sig, tmpl.pq_keys[i], leaf_hash) && n_pq < k) {
+        if (CreateHybridMLDSASig(creator, sigdata, provider, sig, tmpl.pq_keys[i], leaf_hash) && use_pq[i] && n_pq < k) {
             pq[i] = std::move(sig);
             ++n_pq;
         }

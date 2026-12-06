@@ -57,7 +57,7 @@ Worked example, dedicated seed: the EC account `tprv` comes from master A at `86
 key comes from master B at `9360h/1h/0h` (ML-DSA-44 would use `9360h/0h/0h`). `fp` is master A's
 fingerprint; the ML-DSA key's origin carries master B's fingerprint.
 
-Test-only regtest vectors (two throwaway masters published here, derived from the seeds `p2mr-hybrid-doc-master-A (test only)` and `...-B`; **never reuse them anywhere else**). Run on a fresh `bitcoind -regtest` (MLDSA_HYBRID is active from height 1 on regtest); the
+Test-only regtest vectors (two throwaway masters published here, with BIP32 seed = SHA256(`p2mr-hybrid-doc-master-A (test only)`) and SHA256(`...-B`); **never reuse them anywhere else**). Run on a fresh `bitcoind -regtest` (MLDSA_HYBRID is active from height 1 on regtest); the
 descriptor checksums validate with `getdescriptorinfo`:
 
 ```

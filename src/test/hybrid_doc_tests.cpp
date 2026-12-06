@@ -23,7 +23,7 @@
 
 // HYBRID_DOC_DIR (doc/) and HYBRID_SRC_DIR (src/) are defined by src/test/CMakeLists.txt.
 
-BOOST_FIXTURE_TEST_SUITE(hybrid_doc_constants, BasicTestingSetup)
+BOOST_FIXTURE_TEST_SUITE(hybrid_doc_tests, BasicTestingSetup)
 
 static std::string ReadFile(const std::string& path)
 {

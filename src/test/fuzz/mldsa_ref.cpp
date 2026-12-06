@@ -10,11 +10,11 @@
 // reference configuration, once per parameter set (as crypto/mldsa.cpp does for the production build).
 #define MLD_CONFIG_FILE "test/fuzz/mldsa_ref_config.h"
 #define MLD_CONFIG_PARAMETER_SET 44
-#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep
+#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep (first parameter set)
 #undef MLD_H
 #undef MLD_CONFIG_PARAMETER_SET
 #define MLD_CONFIG_PARAMETER_SET 87
-#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep
+#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep (second parameter set)
 
 static_assert(MLDSA44_PUBLICKEYBYTES == mldsa::MLDSA44_PUBKEY_SIZE);
 static_assert(MLDSA44_BYTES == mldsa::MLDSA44_SIG_SIZE);
