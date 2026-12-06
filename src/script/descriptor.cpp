@@ -3091,6 +3091,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseHybridLeaf(uint32_t& key_exp_i
     std::vector<std::unique_ptr<DescriptorImpl>> ret;
     for (size_t i = 0; i < paths; ++i) {
         std::vector<std::unique_ptr<PubkeyProvider>> providers;
+        providers.reserve(ec.size());
         for (auto& keys : ec) providers.push_back(std::move(keys.at(i)));
         ret.push_back(std::make_unique<HybridLeafDescriptor>(std::move(providers), pq, shape, k, delay));
     }
@@ -3260,6 +3261,7 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseMR(uint32_t& key_exp_index, st
     return ret;
 }
 
+// NOLINTNEXTLINE(misc-no-recursion)
 std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index, std::span<const char>& sp, ParseScriptContext ctx, FlatSigningProvider& out, std::string& error)
 {
     using namespace script;
@@ -3778,6 +3780,7 @@ std::unique_ptr<DescriptorImpl> InferMR(const CScript& script, const uint256& pr
     return desc;
 }
 
+// NOLINTNEXTLINE(misc-no-recursion)
 std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptContext ctx, const SigningProvider& provider)
 {
     if (ctx == ParseScriptContext::P2TR && script.size() == 34 && script[0] == 32 && script[33] == OP_CHECKSIG) {

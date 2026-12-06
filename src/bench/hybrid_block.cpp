@@ -81,7 +81,7 @@ void ValidateBlock(const WorstBlock& b)
     txdata.Init(*b.tx, std::vector<CTxOut>{b.spent_outputs});
     for (unsigned int i = 0; i < b.tx->vin.size(); ++i) {
         const TransactionSignatureChecker checker{b.tx.get(), i, b.spent_outputs[i].nValue, txdata, MissingDataBehavior::ASSERT_FAIL};
-        ScriptError err;
+        ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
         const bool ok{VerifyScript(b.tx->vin[i].scriptSig, b.spent_outputs[i].scriptPubKey, &b.tx->vin[i].scriptWitness, BLOCK_FLAGS, checker, &err)};
         Assert(ok && err == SCRIPT_ERR_OK);
     }
@@ -148,7 +148,7 @@ WorstBlock BuildMldsaBlock(mldsa::ParamSet ps)
     txdata.Init(placeholder_tx, std::vector<CTxOut>{b.spent_outputs});
     for (unsigned int i = 0; i < mtx.vin.size(); ++i) {
         const RecordingChecker checker{&placeholder_tx, i, b.spent_outputs[i].nValue, txdata, MissingDataBehavior::ASSERT_FAIL};
-        ScriptError err;
+        ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
         Assert(VerifyScript(CScript{}, b.spent_outputs[i].scriptPubKey, &placeholder_tx.vin[i].scriptWitness, BLOCK_FLAGS, checker, &err));
         std::vector<unsigned char> real_sig, unused_pk;
         Assert(mldsa::SignForTest(ps, seed, checker.sighash, real_sig, unused_pk));
@@ -209,7 +209,7 @@ WorstBlock BuildSchnorrBlock()
     PrecomputedTransactionData txdata;
     txdata.Init(placeholder_tx, std::vector<CTxOut>{b.spent_outputs});
     const RecordingChecker checker{&placeholder_tx, 0, b.spent_outputs[0].nValue, txdata, MissingDataBehavior::ASSERT_FAIL};
-    ScriptError err;
+    ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
     Assert(VerifyScript(CScript{}, b.spent_outputs[0].scriptPubKey, &placeholder_tx.vin[0].scriptWitness, BLOCK_FLAGS, checker, &err));
     std::vector<unsigned char> sig(64);
     Assert(key.SignSchnorr(checker.sighash, sig, nullptr, uint256{}));

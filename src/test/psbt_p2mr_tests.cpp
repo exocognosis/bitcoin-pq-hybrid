@@ -400,7 +400,7 @@ BOOST_AUTO_TEST_CASE(sign_and_finalize_t1)
     BOOST_REQUIRE(FinalizeAndExtractPSBT(rt, mtx));
     PrecomputedTransactionData td;
     td.Init(mtx, {CTxOut{AMOUNT, t.spk}}, /*force=*/true);
-    ScriptError err;
+    ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
     BOOST_CHECK_MESSAGE(VerifyScript(mtx.vin[0].scriptSig, t.spk, &mtx.vin[0].scriptWitness, WALLET_SCRIPT_VERIFY_FLAGS,
                                      MutableTransactionSignatureChecker(&mtx, 0, AMOUNT, td, MissingDataBehavior::FAIL), &err),
                         ScriptErrorString(err));

@@ -166,7 +166,7 @@ BOOST_AUTO_TEST_CASE(quoted_errors)
     // ...and in its source file (a changed source message must be changed in the docs).
     std::map<std::string, std::string> cache;
     for (const auto& [file, str] : errors) {
-        if (!cache.count(file)) cache[file] = Src(file);
+        if (!cache.contains(file)) cache[file] = Src(file);
         BOOST_CHECK_MESSAGE(cache[file].find(str) != std::string::npos, file << " no longer contains: " << str);
     }
 }

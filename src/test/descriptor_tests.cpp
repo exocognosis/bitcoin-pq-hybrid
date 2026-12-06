@@ -1514,7 +1514,7 @@ std::vector<std::vector<unsigned char>> MrSignAndVerify(const CScript& spk, cons
     SignatureData sd;
     BOOST_REQUIRE(ProduceSignature(provider, MutableTransactionSignatureCreator(mtx, 0, amount, &txdata, SignOptions{SIGHASH_DEFAULT}), spk, sd));
     BOOST_CHECK(sd.complete);
-    ScriptError err;
+    ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
     BOOST_CHECK_MESSAGE(VerifyScript(sd.scriptSig, spk, &sd.scriptWitness, WALLET_SCRIPT_VERIFY_FLAGS,
                                      MutableTransactionSignatureChecker(&mtx, 0, amount, txdata, MissingDataBehavior::FAIL), &err),
                         ScriptErrorString(err));
@@ -1911,6 +1911,7 @@ static std::vector<bool> BranchFlags(const std::string& desc)
     const auto parsed{Parse(desc, keys, error)};
     BOOST_REQUIRE_MESSAGE(!parsed.empty(), desc + ": " + error);
     std::vector<bool> ret;
+    ret.reserve(parsed.size());
     for (const auto& d : parsed) ret.push_back(d->HasMLDSABranchXpub());
     return ret;
 }
