@@ -1954,7 +1954,7 @@ public:
     }
     MLDSAKeyInfo GetInfo() const
     {
-        MLDSAKeyInfo info{.pk_hash = GetPubKeyHash(), .origin = m_origin};
+        MLDSAKeyInfo info{.pk_hash = GetPubKeyHash(), .origin = m_origin, .root = std::nullopt};
         if (m_root) info.root = MLDSAKeyRoot{.root = *m_root, .path = m_path, .root_origin = m_root_origin};
         return info;
     }
