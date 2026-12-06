@@ -80,6 +80,10 @@ add_library(bitcoinkernel
   ../versionbits.cpp
   $<TARGET_OBJECTS:bitcoin_clientversion>
   $<TARGET_OBJECTS:bitcoin_crypto>
+  # The vendored ML-DSA objects are attached to bitcoin_crypto with
+  # target_sources(), which TARGET_OBJECTS:bitcoin_crypto does not carry.
+  $<TARGET_OBJECTS:mldsa_native_44>
+  $<TARGET_OBJECTS:mldsa_native_87>
   $<TARGET_OBJECTS:leveldb>
   $<TARGET_OBJECTS:crc32c>
 )
