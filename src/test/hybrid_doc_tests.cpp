@@ -8,6 +8,7 @@
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <test/util/setup_common.h>
+#include <util/fs.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 
@@ -24,7 +25,20 @@
 
 // HYBRID_DOC_DIR (doc/) and HYBRID_SRC_DIR (src/) are defined by src/test/CMakeLists.txt.
 
-BOOST_FIXTURE_TEST_SUITE(hybrid_doc_tests, BasicTestingSetup)
+namespace {
+// Cross-built test binaries (e.g. Windows) run on a machine without the source
+// tree; these doc/source consistency checks run on every native build instead.
+struct SourceTreeAvailable {
+    boost::test_tools::assertion_result operator()(boost::unit_test::test_unit_id) const
+    {
+        boost::test_tools::assertion_result res{fs::is_directory(fs::u8path(HYBRID_DOC_DIR))};
+        res.message() << "source tree not found at " << HYBRID_DOC_DIR;
+        return res;
+    }
+};
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(hybrid_doc_tests, BasicTestingSetup, *boost::unit_test::precondition(SourceTreeAvailable{}))
 
 static std::string ReadFile(const std::string& path)
 {
