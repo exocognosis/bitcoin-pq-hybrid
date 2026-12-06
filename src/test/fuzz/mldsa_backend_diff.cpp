@@ -21,13 +21,14 @@
 #include <crypto/mldsa.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/mldsa_ref.h>
+#include <tinyformat.h>
 #include <uint256.h>
 #include <util/check.h>
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdio>
+#include <iostream>
 #include <span>
 #include <vector>
 
@@ -37,9 +38,9 @@ struct Stats {
     uint64_t runs{0}, raw{0}, raw_accept{0}, kat{0}, kat_mutated{0}, mutated_accept{0}, reject{0};
     ~Stats()
     {
-        if (runs) std::fprintf(stderr, "mldsa_backend_diff stats: runs=%llu raw=%llu raw_accept=%llu kat=%llu kat_mutated=%llu mutated_accept=%llu reject=%llu\n",
-                               (unsigned long long)runs, (unsigned long long)raw, (unsigned long long)raw_accept, (unsigned long long)kat,
-                               (unsigned long long)kat_mutated, (unsigned long long)mutated_accept, (unsigned long long)reject);
+        if (runs) tfm::format(std::cerr, "mldsa_backend_diff stats: runs=%d raw=%d raw_accept=%d kat=%d kat_mutated=%d mutated_accept=%d reject=%d\n",
+                               runs, raw, raw_accept, kat,
+                               kat_mutated, mutated_accept, reject);
     }
 } g_stats;
 

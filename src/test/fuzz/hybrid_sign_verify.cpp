@@ -17,11 +17,12 @@
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 #include <test/fuzz/util/hybrid.h>
+#include <tinyformat.h>
 #include <util/check.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
+#include <iostream>
 #include <optional>
 #include <set>
 #include <utility>
@@ -34,9 +35,9 @@ struct Stats {
     uint64_t runs{0}, trees{0}, sign_attempts{0}, complete{0}, complete_delayed{0}, dummy_checked{0}, dummy_smaller_unguarded{0};
     ~Stats()
     {
-        if (runs) std::fprintf(stderr, "hybrid_sign_verify stats: runs=%llu trees=%llu sign_attempts=%llu complete=%llu complete_delayed=%llu dummy_checked=%llu dummy_smaller_unguarded=%llu\n",
-                               (unsigned long long)runs, (unsigned long long)trees, (unsigned long long)sign_attempts, (unsigned long long)complete,
-                               (unsigned long long)complete_delayed, (unsigned long long)dummy_checked, (unsigned long long)dummy_smaller_unguarded);
+        if (runs) tfm::format(std::cerr, "hybrid_sign_verify stats: runs=%d trees=%d sign_attempts=%d complete=%d complete_delayed=%d dummy_checked=%d dummy_smaller_unguarded=%d\n",
+                               runs, trees, sign_attempts, complete,
+                               complete_delayed, dummy_checked, dummy_smaller_unguarded);
     }
 } g_stats;
 

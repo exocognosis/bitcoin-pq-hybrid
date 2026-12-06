@@ -9,6 +9,7 @@
 #include <script/script.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
+#include <util/string.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -52,7 +53,7 @@ static const char* GUIDE{"p2mr-hybrid-mldsa.md"};
 
 BOOST_AUTO_TEST_CASE(derivation_draft)
 {
-    const std::string purpose{std::to_string(MLDSA_BIP32_PURPOSE)};
+    const std::string purpose{util::ToString(MLDSA_BIP32_PURPOSE)};
     RequireAll(DERIVATION, Doc(DERIVATION), {
         "`" + purpose + "` (PROVISIONAL", "m/" + purpose + "'/", purpose + "'",
         "tagged hash tag | `MLDSA/seed`", "| `param_byte` ML-DSA-44 | `" + Hex2(MLDSA_PARAM_BYTE_44) + "`",
@@ -80,7 +81,7 @@ BOOST_AUTO_TEST_CASE(psbt_draft)
 
 BOOST_AUTO_TEST_CASE(descriptor_draft)
 {
-    const std::string purpose{std::to_string(MLDSA_BIP32_PURPOSE)};
+    const std::string purpose{util::ToString(MLDSA_BIP32_PURPOSE)};
     RequireAll(DESCRIPTORS, Doc(DESCRIPTORS), {
         Tick(purpose + "h") + " branch", "[fp/" + purpose + "h/", Tick(Hex2(LEAF_VERSION_HYBRID)),
         "OP_CHECKSIG_MLDSA` `" + Hex2(OP_CHECKSIG_MLDSA) + "`", "OP_CHECKSIGADD_MLDSA` `" + Hex2(OP_CHECKSIGADD_MLDSA) + "`",

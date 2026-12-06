@@ -21,12 +21,13 @@
 #include <script/signingprovider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util/hybrid.h>
+#include <tinyformat.h>
 #include <util/chaintype.h>
 #include <util/check.h>
 #include <util/strencodings.h>
 
 #include <cstdint>
-#include <cstdio>
+#include <iostream>
 #include <set>
 #include <string>
 #include <vector>
@@ -37,9 +38,9 @@ struct Stats {
     uint64_t runs{0}, parsed{0}, mr{0}, no_output{0}, expanded{0}, delayed{0}, sign_attempts{0}, signed_complete{0};
     ~Stats()
     {
-        if (runs) std::fprintf(stderr, "mr_descriptor_parse stats: runs=%llu parsed=%llu mr=%llu no_output=%llu expanded=%llu with_delay=%llu sign_attempts=%llu signed_complete=%llu\n",
-                               (unsigned long long)runs, (unsigned long long)parsed, (unsigned long long)mr, (unsigned long long)no_output, (unsigned long long)expanded,
-                               (unsigned long long)delayed, (unsigned long long)sign_attempts, (unsigned long long)signed_complete);
+        if (runs) tfm::format(std::cerr, "mr_descriptor_parse stats: runs=%d parsed=%d mr=%d no_output=%d expanded=%d with_delay=%d sign_attempts=%d signed_complete=%d\n",
+                               runs, parsed, mr, no_output, expanded,
+                               delayed, sign_attempts, signed_complete);
     }
 } g_stats;
 

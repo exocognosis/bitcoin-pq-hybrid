@@ -25,10 +25,11 @@
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 #include <test/fuzz/util/hybrid.h>
+#include <tinyformat.h>
 #include <util/check.h>
 
 #include <cstdint>
-#include <cstdio>
+#include <iostream>
 #include <map>
 #include <optional>
 #include <set>
@@ -41,9 +42,9 @@ struct Stats {
     uint64_t runs{0}, raw_accepted{0}, raw_with_p2mr{0}, built{0}, merged{0}, merged_committing{0};
     ~Stats()
     {
-        if (runs) std::fprintf(stderr, "psbt_p2mr stats: runs=%llu raw_accepted=%llu raw_with_p2mr=%llu built=%llu merged=%llu merged_with_committing_leaves=%llu\n",
-                               (unsigned long long)runs, (unsigned long long)raw_accepted, (unsigned long long)raw_with_p2mr, (unsigned long long)built,
-                               (unsigned long long)merged, (unsigned long long)merged_committing);
+        if (runs) tfm::format(std::cerr, "psbt_p2mr stats: runs=%d raw_accepted=%d raw_with_p2mr=%d built=%d merged=%d merged_with_committing_leaves=%d\n",
+                               runs, raw_accepted, raw_with_p2mr, built,
+                               merged, merged_committing);
     }
 } g_stats;
 
