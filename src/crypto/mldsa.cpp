@@ -4,9 +4,12 @@
 
 #include <crypto/mldsa.h>
 
+#include <support/cleanse.h>
+
 #include <cstring>
 
-// NOTE: bitcoin_crypto must stay standalone: do not include util/ or support/ headers here.
+// NOTE: bitcoin_crypto must stay standalone: do not include util/ or support/ headers here (support/cleanse is
+// compiled into bitcoin_crypto itself, like for chacha20.cpp).
 // Declarations of the two multi-level builds (see crypto/CMakeLists.txt), taken from the vendored header so that
 // any signature drift breaks the build. Same configuration as the CMake build: multi-level with a per-level
 // namespace prefix (mldsa44_*, mldsa87_*), included once per parameter set.
@@ -80,7 +83,7 @@ bool SignForTest(ParamSet ps, std::span<const unsigned char, 32> seed, const uin
     const int ret{is44
         ? mldsa44_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd, sk.data(), 0)
         : mldsa87_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd, sk.data(), 0)};
-    std::memset(sk.data(), 0, sk.size());
+    memory_cleanse(sk.data(), sk.size()); // plain memset before free may be elided
     return ret == 0;
 }
 

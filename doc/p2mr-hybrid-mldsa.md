@@ -198,8 +198,13 @@ Ruling (coordinator, commit 347866317) — final values:
 
 ## ML-DSA verification library (Task 2)
 
-- Vendored `mldsa-native` v2.1.0 at `src/mldsa` (portable C, no asm/AVX2/NEON backends); ML-DSA-44 and ML-DSA-87
-  are built as two multi-level objects (`mldsa44_*`, `mldsa87_*`), configured by `src/crypto/mldsa_config.h`.
+- Vendored `mldsa-native` v2.1.0 at `src/mldsa`; ML-DSA-44 and ML-DSA-87 are built as two multi-level objects
+  (`mldsa44_*`, `mldsa87_*`), configured by `src/crypto/mldsa_config.h`, with Bitcoin Core's hardening and sanitizer
+  flags (`core_interface` compile options, `sanitize_interface`; not `warn_interface`).
+- CMake option `WITH_MLDSA_NATIVE_BACKEND` selects mldsa-native's assembly backends: AArch64 NEON (arith + Keccak) and
+  x86-64 AVX2 (arith + Keccak-x4, dispatched at run time by CPUID/XGETBV; no `-mavx2`). Default ON for x86-64 and
+  Apple AArch64; OFF (portable C) for non-Apple AArch64 (the asm has no BTI landing pads), Windows, MSVC, universal
+  macOS builds and MemorySanitizer. `-DWITH_MLDSA_NATIVE_BACKEND=OFF` gives the portable C build.
 - Wrapper: `src/crypto/mldsa.{h,cpp}`; context string `BTC/P2MR/MLDSA/v1`, message = 32-byte sighash.
 - KATs: `src/test/data/mldsa_kat.json`, 15 vectors per set from NIST ACVP-Server `ML-DSA-sigVer-FIPS204`
   (external interface, pure, with context; 3 valid + 12 invalid each).
@@ -211,6 +216,24 @@ Ruling (coordinator, commit 347866317) — final values:
 | 29,986.91 | 33,347.88 | `MLDSA44Verify` |
 | 79,387.77 | 12,596.40 | `MLDSA87Verify` |
 | 20,053.69 | 49,866.13 | `SchnorrVerify` |
+
+### Native backend vs portable C (issue #8)
+
+`bench_bitcoin -filter='MLDSA(44|87)Verify|HybridWorstBlockMLDSA(44|87)' -min-time=2000`, Apple silicon (arm64),
+RelWithDebInfo, single thread. "Before" is the previous build (portable C, vendored C without Bitcoin Core's hardening
+flags); "portable" is `-DWITH_MLDSA_NATIVE_BACKEND=OFF` with hardening; "native" is the default arm64 build (NEON +
+SHA3 Keccak assembly) with hardening.
+
+| benchmark | before | portable (hardened) | native (hardened) | speedup vs portable |
+| :--- | ---: | ---: | ---: | ---: |
+| `MLDSA44Verify` (us) | 29.6 | 30.1 | 11.8 | 2.5x |
+| `MLDSA87Verify` (us) | 78.2 | 78.7 | 32.3 | 2.4x |
+| `HybridWorstBlockMLDSA44` (ms/block) | 32.9 | 33.3 | 13.9 | 2.4x |
+| `HybridWorstBlockMLDSA87` (ms/block) | 43.9 | 44.4 | 18.7 | 2.4x |
+
+The hardening flags cost about 1-2%. The consensus budget analysis below keeps the portable C numbers, since nodes
+built without the backend (MSVC, non-Apple AArch64 default, `OFF`) validate at that speed. x86-64 AVX2 numbers have
+not been measured on real x86-64 hardware.
 
 ## Worst-case block validation and budget tuning (Task 9)
 

@@ -29,26 +29,110 @@ target_link_libraries(bitcoin_crypto
     core_interface
 )
 
-# Vendored mldsa-native (src/mldsa), portable C only. ML-DSA-44 and ML-DSA-87
-# are compiled from the monolithic source as two multi-level objects; the
-# shared (parameter-set independent) code goes into the first one only.
+# Vendored mldsa-native (src/mldsa). ML-DSA-44 and ML-DSA-87 are compiled from
+# the monolithic source as two multi-level objects; the shared (parameter-set
+# independent) code, including the assembly backends, goes into the first one.
 enable_language(C)
+
+# Optional native backends: AArch64 (NEON) and x86-64 (AVX2, run-time
+# dispatched). Assembly is GNU-syntax .S, so MSVC and multi-arch (universal)
+# macOS builds fall back to portable C.
+set(mldsa_native_arch "")
+if(CMAKE_OSX_ARCHITECTURES)
+  list(LENGTH CMAKE_OSX_ARCHITECTURES mldsa_osx_arch_count)
+  if(mldsa_osx_arch_count EQUAL 1)
+    set(mldsa_target_processor ${CMAKE_OSX_ARCHITECTURES})
+  else()
+    set(mldsa_target_processor "")
+  endif()
+else()
+  set(mldsa_target_processor ${CMAKE_SYSTEM_PROCESSOR})
+endif()
+if(NOT MSVC)
+  if(mldsa_target_processor MATCHES "^(aarch64|arm64|ARM64)$")
+    set(mldsa_native_arch aarch64)
+  elseif(mldsa_target_processor MATCHES "^(x86_64|amd64|AMD64)$")
+    include(CheckCSourceCompiles)
+    check_c_source_compiles("
+      #include <cpuid.h>
+      int main(void) {
+        unsigned int a, b, c, d;
+        __cpuid_count(7, 0, a, b, c, d);
+        __asm__ volatile(\"vpxor %%ymm0, %%ymm1, %%ymm2\" ::: \"xmm0\", \"xmm1\", \"xmm2\");
+        return (int)(a + b + c + d);
+      }" MLDSA_HAVE_X86_64_AVX2_ASM)
+    if(MLDSA_HAVE_X86_64_AVX2_ASM)
+      set(mldsa_native_arch x86_64)
+    endif()
+  endif()
+endif()
+# Default ON only where the result is known not to weaken the binary:
+# - non-Apple AArch64: the backend's assembly carries no BTI landing pads or
+#   GNU property note, so linking it would silently drop BTI
+#   (-mbranch-protection=standard) for the whole executable;
+# - Windows: the assembly path has not been tested with mingw-w64;
+# - MemorySanitizer: assembly writes are not instrumented (false positives).
+# Each can still be forced ON explicitly.
+set(mldsa_native_default OFF)
+if(mldsa_native_arch AND NOT WIN32 AND NOT SANITIZERS MATCHES "memory")
+  if(mldsa_native_arch STREQUAL "x86_64" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(mldsa_native_default ON)
+  endif()
+endif()
+option(WITH_MLDSA_NATIVE_BACKEND "Use mldsa-native's AArch64 (NEON) / x86-64 (AVX2) assembly backends." ${mldsa_native_default})
+if(WITH_MLDSA_NATIVE_BACKEND AND NOT mldsa_native_arch)
+  message(FATAL_ERROR "WITH_MLDSA_NATIVE_BACKEND requested, but no mldsa-native backend is available for this target/toolchain.")
+endif()
+if(WITH_MLDSA_NATIVE_BACKEND)
+  enable_language(ASM)
+  message(STATUS "mldsa-native backend: ${mldsa_native_arch}")
+else()
+  message(STATUS "mldsa-native backend: portable C")
+endif()
+
+# Bitcoin Core's hardening / sanitizer flags for the vendored C (and asm):
+# core_interface's own compile options and definitions (-fstack-protector-all,
+# -D_FORTIFY_SOURCE=3, -fstack-clash-protection, -fcf-protection=full,
+# -mbranch-protection, ...) plus sanitize_interface and the per-config
+# interfaces, but not warn_interface (C++-oriented warnings for our own code).
+add_library(mldsa_native_interface INTERFACE)
+foreach(prop IN ITEMS INTERFACE_COMPILE_OPTIONS INTERFACE_COMPILE_DEFINITIONS)
+  get_target_property(mldsa_core_${prop} core_interface ${prop})
+  if(mldsa_core_${prop})
+    set_property(TARGET mldsa_native_interface APPEND PROPERTY ${prop} ${mldsa_core_${prop}})
+  endif()
+endforeach()
+target_link_libraries(mldsa_native_interface INTERFACE
+  sanitize_interface
+  $<$<CONFIG:RelWithDebInfo>:core_interface_relwithdebinfo>
+  $<$<CONFIG:Debug>:core_interface_debug>
+)
+
 set(MLDSA_NATIVE_SOURCE ${PROJECT_SOURCE_DIR}/src/mldsa/mldsa/mldsa_native.c)
 foreach(level 44 87)
-  add_library(mldsa_native_${level} OBJECT EXCLUDE_FROM_ALL ${MLDSA_NATIVE_SOURCE})
+  set(mldsa_sources ${MLDSA_NATIVE_SOURCE})
   if(level EQUAL 44)
     set(mldsa_shared MLD_CONFIG_MULTILEVEL_WITH_SHARED)
+    if(WITH_MLDSA_NATIVE_BACKEND)
+      # Level-independent: assembled once, into the WITH_SHARED object.
+      list(APPEND mldsa_sources ${PROJECT_SOURCE_DIR}/src/mldsa/mldsa/mldsa_native_asm.S)
+    endif()
   else()
     set(mldsa_shared MLD_CONFIG_MULTILEVEL_NO_SHARED)
   endif()
+  add_library(mldsa_native_${level} OBJECT EXCLUDE_FROM_ALL ${mldsa_sources})
   target_compile_definitions(mldsa_native_${level} PRIVATE
     MLD_CONFIG_PARAMETER_SET=${level}
     ${mldsa_shared}
     "MLD_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/mldsa_config.h\""
+    $<$<BOOL:${WITH_MLDSA_NATIVE_BACKEND}>:BITCOIN_MLDSA_NATIVE_BACKEND>
   )
+  target_link_libraries(mldsa_native_${level} PRIVATE mldsa_native_interface)
   set_target_properties(mldsa_native_${level} PROPERTIES
     C_STANDARD 99
     POSITION_INDEPENDENT_CODE ON
+    # Vendored code: never fail the build on its warnings.
+    COMPILE_WARNING_AS_ERROR OFF
   )
   target_sources(bitcoin_crypto PRIVATE $<TARGET_OBJECTS:mldsa_native_${level}>)
 endforeach()

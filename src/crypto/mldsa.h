@@ -14,7 +14,7 @@
 #include <span>
 #include <vector>
 
-/** FIPS 204 ML-DSA verification (vendored mldsa-native, portable C). */
+/** FIPS 204 ML-DSA (vendored mldsa-native; portable C or native backend, see WITH_MLDSA_NATIVE_BACKEND). */
 namespace mldsa {
 
 static constexpr size_t MLDSA44_PUBKEY_SIZE{1312};

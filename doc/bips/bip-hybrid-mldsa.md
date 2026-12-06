@@ -373,7 +373,7 @@ files are:
 
 - `src/script/interpreter.{h,cpp}`: leaf `0xc4`, the fence, the ML-DSA opcodes, the budget, and the
   sighash `key_version`.
-- `src/crypto/mldsa.{h,cpp}`: an ML-DSA wrapper over vendored mldsa-native v2.1.0, using portable C.
+- `src/crypto/mldsa.{h,cpp}`: an ML-DSA wrapper over vendored mldsa-native v2.1.0 (portable C, or its AArch64/AVX2 assembly backends with `WITH_MLDSA_NATIVE_BACKEND`).
 - `src/policy/policy.{h,cpp}`: the relay rules.
 - `src/kernel/chainparams.cpp`: the deployment heights.
 - `test/functional/test_framework/{mldsa,hybrid,hybrid_spend}.py`: the Python reference, covering

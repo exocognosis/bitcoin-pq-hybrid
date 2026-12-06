@@ -56,4 +56,19 @@ Bitcoin Core requires one of the following compilers.
 
 | Dependency | Location | Version | License |
 | --- | --- | --- | --- |
-| [mldsa-native](https://github.com/pq-code-package/mldsa-native) (FIPS 204 ML-DSA-44/87 verify, portable C only) | `src/mldsa` (git subtree, squashed) | v2.1.0 (c9999d775) | Apache-2.0 OR ISC OR MIT (see `src/mldsa/LICENSE`) |
+| [mldsa-native](https://github.com/pq-code-package/mldsa-native) (FIPS 204 ML-DSA-44/87; portable C, optional AArch64/x86-64 AVX2 asm via `WITH_MLDSA_NATIVE_BACKEND`) | `src/mldsa` (git subtree, squashed) | v2.1.0 (c9999d775) | Apache-2.0 OR ISC OR MIT (see `src/mldsa/LICENSE`) |
+
+mldsa-native audit notes (issue #8):
+- Zeroization (by inspection of sign.c, poly_kl.c, polyvec_lazy.c, fips202.c): the secret intermediates of keygen and signing (`MLD_ALLOC`/`MLD_FREE` buffers such as the seed
+  buffer, `s1`/`s2`/`t0` in NTT form, `y`, `w0`, the challenge, the SHAKE states) is wiped with `mld_zeroize`
+  (`memset` followed by an `asm volatile` memory barrier) before return, and the outputs are wiped on failure. Our
+  config does not override `MLD_CONFIG_CUSTOM_ZEROIZE`/`MLD_CONFIG_NO_ASM`. Stack residue from compiler spills and
+  copies is not covered (upstream says so). Callers keep secret keys in `secure_allocator` memory.
+- Constant time: upstream's claims (asm free of secret-dependent branches and memory access, HOL Light proofs for the
+  AArch64/x86-64 kernels, valgrind-based tests of the C code; `rej_uniform` on public data is deliberately variable
+  time) apply to our configuration, which keeps the inline-asm value barriers. We have not run valgrind/ct-grind
+  or the HOL Light binary check (`scripts/check-binary`) on this build; macOS arm64 has no valgrind.
+- Hardening: the mldsa objects get `core_interface`'s compile options (stack protector, `_FORTIFY_SOURCE`,
+  stack-clash and CET/BTI flags where the compiler supports them) and `sanitize_interface`. The x86-64 asm emits
+  `endbr64` under `-fcf-protection`. The AArch64 asm has no BTI landing pads, so the backend defaults OFF on
+  non-Apple AArch64.
