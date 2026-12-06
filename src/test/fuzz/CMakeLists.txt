@@ -58,6 +58,7 @@ add_executable(fuzz
   headerssync.cpp
   hex.cpp
   http_request.cpp
+  hybrid_sign_verify.cpp
   i2p.cpp
   integer.cpp
   key.cpp
@@ -72,6 +73,9 @@ add_executable(fuzz
   minisketch.cpp
   mini_miner.cpp
   mldsa.cpp
+  mldsa_backend_diff.cpp
+  mldsa_ref.cpp
+  mr_descriptor_parse.cpp
   muhash.cpp
   multiplication_overflow.cpp
   net.cpp
@@ -102,6 +106,7 @@ add_executable(fuzz
   process_messages.cpp
   protocol.cpp
   psbt.cpp
+  psbt_p2mr.cpp
   random.cpp
   rbf.cpp
   rolling_bloom_filter.cpp
@@ -149,6 +154,31 @@ if(ENABLE_IPC)
 endif()
 
 add_windows_application_manifest(fuzz)
+
+# Reference copy of mldsa-native for the mldsa_backend_diff target only: always portable C, "mldsa_ref" namespace
+# prefix (see mldsa_ref_config.h), never BITCOIN_MLDSA_NATIVE_BACKEND or the assembly. With
+# -DWITH_MLDSA_NATIVE_BACKEND=ON the target compares the native production build against portable C.
+foreach(level 44 87)
+  if(level EQUAL 44)
+    set(mldsa_ref_shared MLD_CONFIG_MULTILEVEL_WITH_SHARED)
+  else()
+    set(mldsa_ref_shared MLD_CONFIG_MULTILEVEL_NO_SHARED)
+  endif()
+  add_library(mldsa_ref_${level} OBJECT EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/src/mldsa/mldsa/mldsa_native.c)
+  target_compile_definitions(mldsa_ref_${level} PRIVATE
+    MLD_CONFIG_PARAMETER_SET=${level}
+    ${mldsa_ref_shared}
+    "MLD_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/mldsa_ref_config.h\""
+  )
+  target_link_libraries(mldsa_ref_${level} PRIVATE mldsa_native_interface)
+  set_target_properties(mldsa_ref_${level} PROPERTIES
+    C_STANDARD 99
+    POSITION_INDEPENDENT_CODE ON
+    COMPILE_WARNING_AS_ERROR OFF
+  )
+  target_sources(fuzz PRIVATE $<TARGET_OBJECTS:mldsa_ref_${level}>)
+endforeach()
+
 
 target_link_libraries(fuzz
   core_interface
