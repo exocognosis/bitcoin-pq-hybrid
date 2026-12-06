@@ -33,6 +33,10 @@ target_link_libraries(bitcoin_crypto
 # the monolithic source as two multi-level objects; the shared (parameter-set
 # independent) code, including the assembly backends, goes into the first one.
 enable_language(C)
+# Like the top-level CXX rule: APPEND_{CPP,C}FLAGS must come last so they can
+# override build-system flags (e.g. the sanitizer CI's -U_FORTIFY_SOURCE, which
+# MSan needs because it does not intercept glibc's __memcpy_chk).
+string(APPEND CMAKE_C_COMPILE_OBJECT " ${APPEND_CPPFLAGS} ${APPEND_CFLAGS}")
 
 # Optional native backends: AArch64 (NEON) and x86-64 (AVX2, run-time
 # dispatched). Assembly is GNU-syntax .S, so MSVC and multi-arch (universal)
@@ -81,6 +85,7 @@ if(WITH_MLDSA_NATIVE_BACKEND AND NOT mldsa_native_arch)
 endif()
 if(WITH_MLDSA_NATIVE_BACKEND)
   enable_language(ASM)
+  string(APPEND CMAKE_ASM_COMPILE_OBJECT " ${APPEND_CPPFLAGS}")
   message(STATUS "mldsa-native backend: ${mldsa_native_arch}")
 else()
   message(STATUS "mldsa-native backend: portable C")
