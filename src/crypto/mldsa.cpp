@@ -4,24 +4,42 @@
 
 #include <crypto/mldsa.h>
 
-#include <cstring>
+#include <crypto/mldsa_config.h>
+#include <support/cleanse.h>
+#include <uint256.h>
 
-// NOTE: bitcoin_crypto must stay standalone: do not include util/ or support/ headers here.
+#include <cstdint>
+#include <cstring>
+#include <new>
+
+// NOTE: bitcoin_crypto must stay standalone: do not include util/ or support/ headers here (support/cleanse is
+// compiled into bitcoin_crypto itself, like for chacha20.cpp).
 // Declarations of the two multi-level builds (see crypto/CMakeLists.txt), taken from the vendored header so that
 // any signature drift breaks the build. Same configuration as the CMake build: multi-level with a per-level
 // namespace prefix (mldsa44_*, mldsa87_*), included once per parameter set.
 #define MLD_CONFIG_FILE "crypto/mldsa_config.h"
 #define MLD_CONFIG_PARAMETER_SET 44
-#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep (first parameter set)
-#undef MLD_H
-#undef MLD_CONFIG_PARAMETER_SET
-#define MLD_CONFIG_PARAMETER_SET 87
-#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep (second parameter set)
+#include <mldsa/mldsa/mldsa_native.h> // IWYU pragma: keep
+#include <crypto/mldsa_native87.h> // IWYU pragma: keep
 
 static_assert(MLDSA44_PUBLICKEYBYTES == mldsa::MLDSA44_PUBKEY_SIZE);
 static_assert(MLDSA44_BYTES == mldsa::MLDSA44_SIG_SIZE);
 static_assert(MLDSA87_PUBLICKEYBYTES == mldsa::MLDSA87_PUBKEY_SIZE);
 static_assert(MLDSA87_BYTES == mldsa::MLDSA87_SIG_SIZE);
+
+namespace {
+constexpr std::align_val_t MLDSA_ALLOC_ALIGN{64};
+} // namespace
+
+extern "C" void* bitcoin_mldsa_alloc(size_t size)
+{
+    return ::operator new(size, MLDSA_ALLOC_ALIGN, std::nothrow);
+}
+
+extern "C" void bitcoin_mldsa_free(void* ptr)
+{
+    ::operator delete(ptr, MLDSA_ALLOC_ALIGN);
+}
 
 namespace mldsa {
 namespace {
@@ -80,7 +98,7 @@ bool SignForTest(ParamSet ps, std::span<const unsigned char, 32> seed, const uin
     const int ret{is44
         ? mldsa44_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd, sk.data(), 0)
         : mldsa87_signature_internal(sig_out.data(), msg.begin(), msg.size(), pre.data(), pre.size(), rnd, sk.data(), 0)};
-    std::memset(sk.data(), 0, sk.size());
+    memory_cleanse(sk.data(), sk.size()); // plain memset before free may be elided
     return ret == 0;
 }
 

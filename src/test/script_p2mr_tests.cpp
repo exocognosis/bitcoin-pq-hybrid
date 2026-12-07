@@ -57,6 +57,7 @@ struct Leaf {
 };
 
 //! Walk a BIP-360 JSON script tree (leaf object or 2-element list), filling leaves in DFS order; return node hash.
+// NOLINTNEXTLINE(misc-no-recursion)
 uint256 WalkTree(const UniValue& node, std::vector<Leaf>& leaves)
 {
     if (node.isObject()) {
@@ -216,7 +217,7 @@ BOOST_AUTO_TEST_CASE(valid_spending_vectors)
                 BOOST_CHECK_EQUAL(HexStr(sighash), input["intermediary"]["sigHash"].get_str());
             }
 
-            ScriptError err;
+            ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
             BOOST_CHECK_MESSAGE(Verify(tx, in, utxos, P2MR_FLAGS, err), ScriptErrorString(err));
             BOOST_CHECK_MESSAGE(Verify(tx, in, utxos, PRE_P2MR_FLAGS, err), ScriptErrorString(err));
             // Pre-activation, v2 stays an upgradable witness program for policy.
@@ -247,7 +248,7 @@ BOOST_AUTO_TEST_CASE(invalid_spending_vectors)
         const CTransaction tx{TxFromHex(vec["given"]["rawTx"].get_str())};
         BOOST_REQUIRE_EQUAL(tx.vin.size(), 1U);
         const std::vector<CTxOut> utxos{TxOutFromJson(vec["given"]["utxoSpent"])};
-        ScriptError err;
+        ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
         BOOST_CHECK(!Verify(tx, 0, utxos, P2MR_FLAGS, err));
         BOOST_CHECK_MESSAGE(err == errors.at(vec["expected"]["error"].get_str()), vec["id"].get_str() + ": " + ScriptErrorString(err));
         // Without SCRIPT_VERIFY_P2MR, v2 outputs are anyone-can-spend.
@@ -279,7 +280,7 @@ BOOST_AUTO_TEST_CASE(p2mr_edge_cases)
         c.insert(c.end(), sibling.begin(), sibling.end());
         return c;
     };
-    ScriptError err;
+    ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
 
     // 0xc0 leaf is executed as tapscript: OP_RETURN fails.
     BOOST_CHECK(!spend({op_return, control(0xc1, unknown_leaf)}, P2MR_FLAGS, err));

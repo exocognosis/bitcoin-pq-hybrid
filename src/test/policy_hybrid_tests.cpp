@@ -65,7 +65,7 @@ Spend MakeSpend(uint8_t leaf_version, const CScript& script, const std::vector<v
 struct Verdict {
     bool inputs_standard;
     bool witness_standard;
-    ScriptError script_err;
+    ScriptError script_err{SCRIPT_ERR_UNKNOWN_ERROR};
     //! Everything the mempool checks before script execution passes, and the script passes under the standard flags.
     bool standard() const { return inputs_standard && witness_standard && script_err == SCRIPT_ERR_OK; }
 };
@@ -426,7 +426,7 @@ BOOST_AUTO_TEST_CASE(sighash_rule_not_in_taproot)
     PrecomputedTransactionData txdata2;
     txdata2.Init(tx2, std::vector<CTxOut>{prevout});
     const TransactionSignatureChecker checker{&tx2, 0, prevout.nValue, txdata2, MissingDataBehavior::FAIL};
-    ScriptError err;
+    ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
     BOOST_CHECK(VerifyScript(tx2.vin[0].scriptSig, prevout.scriptPubKey, &tx2.vin[0].scriptWitness, ACTIVE_STANDARD_FLAGS, checker, &err));
 }
 

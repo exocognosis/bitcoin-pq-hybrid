@@ -158,7 +158,7 @@ BOOST_AUTO_TEST_CASE(rejects)
         CScript s;
         s << std::vector<unsigned char>(32, 2) << OP_CHECKSIGVERIFY << PQ(0x11, 1313) << OP_CHECKSIG_MLDSA;
         BOOST_CHECK(!MatchHybridLeaf(s));
-        
+
     }
     // non-minimal / trailing / empty / prefix without body
     BOOST_CHECK(!MatchHybridLeaf(CScript{}));

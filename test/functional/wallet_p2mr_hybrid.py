@@ -17,6 +17,7 @@
 """
 
 import hashlib
+import os
 import re
 import subprocess
 from decimal import Decimal
@@ -37,17 +38,21 @@ from test_framework.hybrid_spend import MLDSA_CONTEXT
 from test_framework.messages import COIN, CTransaction, CTxOut, from_binary, ser_string
 from test_framework.psbt import PSBT, PSBT_GLOBAL_UNSIGNED_TX, PSBT_IN_PROPRIETARY, PSBT_IN_WITNESS_UTXO
 from test_framework.test_framework import BitcoinTestFramework
+from test_framework.address import key_to_p2wpkh
 from test_framework.util import assert_equal, assert_greater_than_or_equal, assert_raises_rpc_error
+from test_framework.wallet_util import bytes_to_wif, generate_keypair
 
 FEE_RATE = 7  # sat/vB
 DELAY = 10
 R12_ERROR = "P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active"
+NODE_R12_ERROR = "P2MR inputs cannot be signed before the MLDSA_HYBRID deployment is active"
 SEED_RECORD = "walletdescriptormldsaseed"
 CSEED_RECORD = "walletdescriptorcmldsaseed"
 ACCOUNT = "86h/1h/0h"
 EC_PATH = f"{ACCOUNT}/0"
 ROOT_A_ERROR = "ec keys must not use the mldsa root key; use an account-level key"
 ROOT_B_ERROR = "this wallet exposes the ML-DSA root key; use a blank wallet"
+BRANCH_ERROR = "descriptor uses the reserved 9360' ML-DSA branch"
 NO_ROOT_ERROR = "ML-DSA private keys cannot be exported in descriptor form; use backupwallet"
 PQ_PATH = {"44": "9360h/0h/0h", "87": "9360h/1h/0h"}
 
@@ -171,11 +176,33 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         self.gen(1)
         return txid
 
+    def test_guide_vectors(self):
+        self.log.info("doc/p2mr-hybrid-mldsa.md literal vectors import and derive the documented addresses")
+        node = self.nodes[0]
+        with open(os.path.join(self.config["environment"]["SRCDIR"], "doc", "p2mr-hybrid-mldsa.md"), encoding="utf-8") as f:
+            doc = f.read()
+        descs = re.findall(r"mr\(hybrid\(\[[0-9a-f]{8}/[^ \"'`]*tprv[^ \"'`]*\)\)#[a-z0-9]{8}", doc)
+        assert_equal(len(descs), 3)
+        for i, desc in enumerate(descs):
+            assert node.getdescriptorinfo(desc)["checksum"] == desc.split("#")[1]
+            name = f"guide_vec{i}"
+            node.createwallet(name, blank=True)
+            w = node.get_wallet_rpc(name)
+            req = {"desc": desc, "timestamp": "now"}
+            if "/0/*" in desc:
+                req["range"] = [0, 4]
+            assert w.importdescriptors([req])[0]["success"]
+            pub = w.listdescriptors()["descriptors"][0]["desc"]
+            addrs = node.deriveaddresses(pub, [0, 4]) if "/0/*" in desc else node.deriveaddresses(pub)
+            for a in addrs:
+                assert a in doc, a
+
     def run_test(self):
         self.fee_log = []
         node = self.nodes[0]
         self.gen(101)
         self.funder = node.get_wallet_rpc(self.default_wallet_name)
+        self.test_guide_vectors()
         self.test_seed_mode()
         self.test_bip322()
         self.test_deposit_scheme()
@@ -226,15 +253,22 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
             addr = node.deriveaddresses(self.mr_desc(w))[0]
             for msg in ["", "Hello World"]:
                 sig = w.signmessagebip322(addr, msg)
+                assert sig.startswith("smp"), sig
+                # Named args: with --usecli a long ML-DSA-87 signature sends the args
+                # through -stdin, where a trailing empty positional message is lost.
                 for n in (node, verifier):
-                    assert_equal(n.verifymessagebip322(addr, sig, msg), True)
-                assert_equal(verifier.verifymessagebip322(addr, sig, msg + "x"), False)
+                    assert_equal(n.verifymessagebip322(address=addr, signature=sig, message=msg), True)
+                    # Legacy unprefixed form still verifies; a "ful" tag on a simple payload does not.
+                    assert_equal(n.verifymessagebip322(address=addr, signature=sig[3:], message=msg), True)
+                    assert_equal(n.verifymessagebip322(address=addr, signature="ful" + sig[3:], message=msg), False)
+                assert_equal(verifier.verifymessagebip322(address=addr, signature=sig, message=msg + "x"), False)
             # A different hybrid address does not accept the signature.
             other = node.get_wallet_rpc("t1_87" if name == "t1_44" else "t1_44")
             other_addr = node.deriveaddresses(self.mr_desc(other))[0]
             assert_equal(verifier.verifymessagebip322(other_addr, sig, msg), False)
         # Wallet cannot sign for an address it does not own.
-        assert_raises_rpc_error(-5, "Signing failed", node.get_wallet_rpc("t1_44").signmessagebip322, self.funder.getnewaddress(), "m")
+        foreign = self.funder.getnewaddress()
+        assert_raises_rpc_error(-4, "Address not found in wallet: " + foreign, node.get_wallet_rpc("t1_44").signmessagebip322, foreign, "m")
         assert_raises_rpc_error(-5, "Invalid address", node.get_wallet_rpc("t1_44").signmessagebip322, "notanaddress", "m")
         assert_raises_rpc_error(-5, "Invalid address", verifier.verifymessagebip322, "notanaddress", sig, "m")
         # Legacy signmessage is untouched: P2MR addresses do not refer to a key.
@@ -530,13 +564,19 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
                   f"tr([{fp}/9360'/0']{branch.pubkey().to_string()}/0/*)",
                   f"wpkh([{fp}/9360h]{root.derive_path('9360h').to_string()}/0h/0/*)",
                   f"tr({xprv('r13-fresh').to_string()}/9360h/0h/0/*)",
-                  f"tr({root.derive_path('9360h').to_string()}/0/*)"]:  # no origin: the 9360' node itself
+                  f"tr({root.derive_path('9360h').to_string()}/0/*)",  # no origin: the 9360' node itself
+                  # Keys inside multipath and tree expressions (#9).
+                  f"tr([{fp}/9360h/0h]{branch.pubkey().to_string()}/<0;1>/*)",
+                  f"tr({xprv('r13-multi').to_string()}/<0h;9360h>/0/*)",
+                  f"tr({xprv('r13-int').pubkey().to_string()}/0/*,{{pk({xprv('r13-leaf').pubkey().to_string()}/0/*),pk([{fp}/9360h/0h]{branch.pubkey().to_string()}/1/*)}})",
+                  f"tr({xprv('r13-int').pubkey().to_string()}/0/*,{{pk({xprv('r13-leaf').pubkey().to_string()}/0/*),{{pk({xprv('r13-leaf2').pubkey().to_string()}/0/*),pk({xprv('r13-tree').to_string()}/9360h/0h/1/*)}}}})",
+                  f"tr(musig({xprv('r13-leaf').pubkey().to_string()},[{fp}/9360h/0h]{branch.pubkey().to_string()})/0/*)"]:
             res = w.importdescriptors([{"desc": descsum_create(d), "timestamp": "now"}])[0]
             assert not res["success"], d
-            assert_equal(res["error"]["message"], ROOT_B_ERROR)
+            assert_equal(res["error"]["message"], BRANCH_ERROR)
         # Same refusal in a wallet without any hybrid descriptor; a non-9360' origin is still accepted.
         assert_equal(self.funder.importdescriptors([{"desc": descsum_create(f"tr([{fp}/9360h/0h]{branch.pubkey().to_string()}/0/*)"),
-                                                     "timestamp": "now"}])[0]["error"]["message"], ROOT_B_ERROR)
+                                                     "timestamp": "now"}])[0]["error"]["message"], BRANCH_ERROR)
         assert w.importdescriptors([{"desc": descsum_create(f"tr([{fp}/86h/1h/1h]{root.derive_path('86h/1h/1h').to_string()}/0/*)"),
                                      "timestamp": "now"}])[0]["success"]
 
@@ -704,6 +744,38 @@ class WalletP2MRHybridTest(BitcoinTestFramework):
         # Any descriptor producing P2MR outputs is refused (here addr() of a P2MR address).
         res = w.importdescriptors([{"desc": descsum_create(f"addr({addr})"), "timestamp": "now"}])[0]
         assert_equal(res["error"]["message"], R12_ERROR)
+
+        self.log.info("  node RPCs: descriptorprocesspsbt and signrawtransactionwithkey refuse P2MR inputs too (#9)")
+        mr_priv = f"mr(hybrid({self.pair(xprv('t1-44'), '44')}))"
+        ec_wif = bytes_to_wif(xprv("t1-44").derive_path(f"{EC_PATH}/0").key.get_bytes())
+        # Control: a P2WPKH input on the same chain still signs through both RPCs.
+        wif, pub = generate_keypair(wif=True)
+        wpkh_addr = key_to_p2wpkh(pub)
+        wtxid = late_funder.sendtoaddress(wpkh_addr, 1)
+        self.gen(1, node=late)
+        wvout = [o["n"] for o in late_funder.gettransaction(wtxid, verbose=True)["decoded"]["vout"] if o["scriptPubKey"].get("address") == wpkh_addr][0]
+        out = [{late_funder.getnewaddress(): Decimal("0.9")}]
+        assert late.signrawtransactionwithkey(late.createrawtransaction([{"txid": wtxid, "vout": wvout}], out), [wif])["complete"]
+        wpsbt = late.createpsbt([{"txid": wtxid, "vout": wvout}], out)
+        assert late.descriptorprocesspsbt(wpsbt, [descsum_create(f"wpkh({wif})")])["complete"]
+        p2mr_psbt = late.createpsbt([{"txid": txid, "vout": vout}], out)
+        mixed_raw = late.createrawtransaction([{"txid": wtxid, "vout": wvout}, {"txid": txid, "vout": vout}], [{late_funder.getnewaddress(): Decimal("1.9")}])
+
+        def refused():
+            assert_raises_rpc_error(-25, NODE_R12_ERROR, late.signrawtransactionwithkey, raw, [ec_wif])
+            assert_raises_rpc_error(-25, NODE_R12_ERROR, late.signrawtransactionwithkey, mixed_raw, [wif, ec_wif])
+            assert_raises_rpc_error(-25, NODE_R12_ERROR, late.descriptorprocesspsbt, p2mr_psbt, [descsum_create(mr_priv)])
+        refused()
+        # Activation is judged at tip+1: still refused with the tip at 498, accepted once the tip is 499.
+        self.gen(498 - late.getblockcount(), node=late)
+        refused()
+        self.gen(1, node=late)
+        assert_equal(late.getblockcount(), 499)
+        assert_equal(late.signrawtransactionwithkey(mixed_raw, [wif])["errors"][0]["txid"], txid)  # only the P2MR input is unsigned
+        late.signrawtransactionwithkey(raw, [ec_wif])  # no activation error (an EC key alone cannot complete a hybrid leaf)
+        res = late.descriptorprocesspsbt(p2mr_psbt, [descsum_create(mr_priv)])
+        assert res["complete"], res
+        late.sendrawtransaction(res["hex"])
 
 
 if __name__ == '__main__':

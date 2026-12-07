@@ -3,13 +3,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <common/bip322.h>
 #include <common/signmessage.h>
-#include <rpc/register.h> // IWYU pragma: associated
 
+#include <addresstype.h>
+#include <common/bip322.h>
 #include <key.h>
 #include <key_io.h>
 #include <rpc/protocol.h>
+#include <rpc/register.h> // IWYU pragma: associated
 #include <rpc/request.h>
 #include <rpc/server.h>
 #include <rpc/util.h>

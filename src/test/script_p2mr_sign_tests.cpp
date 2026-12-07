@@ -98,6 +98,7 @@ Tree MakeTree(const std::vector<CScript>& hybrid_leaves)
     const CScript& sib{UnspendableSiblingScript()};
     const uint256 h_sib{ComputeTapleafHash(TAPROOT_LEAF_TAPSCRIPT, sib)};
     std::vector<uint256> h;
+    h.reserve(hybrid_leaves.size());
     for (const auto& s : hybrid_leaves) h.push_back(ComputeTapleafHash(LEAF_VERSION_HYBRID, s));
 
     auto cb = [](uint8_t ver, const std::vector<uint256>& path) {
@@ -145,7 +146,7 @@ struct SpendTx {
 
     bool Verify(const SignatureData& sd) const
     {
-        ScriptError err;
+        ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
         const bool ok{VerifyScript(sd.scriptSig, prevout.scriptPubKey, &sd.scriptWitness, WALLET_SCRIPT_VERIFY_FLAGS,
                                    MutableTransactionSignatureChecker(&mtx, 0, AMOUNT, txdata, MissingDataBehavior::FAIL), &err)};
         BOOST_CHECK_MESSAGE(ok, ScriptErrorString(err));
@@ -182,7 +183,7 @@ size_t DummySize(const Tree& t, const FlatSigningProvider& p, const BaseSignatur
 //! never below it. For single-leaf trees the maximum is exact too.
 void CheckDummySizes(const Tree& t, const FlatSigningProvider& p, const std::vector<valtype>& real, bool max_exact = true)
 {
-    const size_t real_size{GetSerializeSize(real)};
+    const uint64_t real_size{GetSerializeSize(real)};
     const size_t d{DummySize(t, p, DUMMY_SIGNATURE_CREATOR)};
     const size_t m{DummySize(t, p, DUMMY_MAXIMUM_SIGNATURE_CREATOR)};
     BOOST_CHECK_EQUAL(d, real_size);
@@ -248,6 +249,34 @@ BOOST_AUTO_TEST_CASE(t2_2of3)
     AddKeys(p, b);
     const auto w3{SignAndVerify(t, p)};
     BOOST_CHECK_EQUAL(GetSerializeSize(w3), GetSerializeSize(w));
+}
+
+BOOST_AUTO_TEST_CASE(t2_mixed_paramsets_dummy_size)
+{
+    // 2-of-3 with keys [44, 44, 87]. A real spend by a and c carries an ML-DSA-87 signature; size estimates made by a
+    // wallet that knows all three keys (or by the maximum creator) must not assume the first two slots sign.
+    // Found by the hybrid_sign_verify fuzz target.
+    const HybridKeyPair a{1, mldsa::ParamSet::MLDSA44}, b{2, mldsa::ParamSet::MLDSA44}, c{3, mldsa::ParamSet::MLDSA87};
+    const CScript leaf{Leaf(2, {&a, &b, &c})};
+    const Tree t{MakeTree({leaf})};
+
+    FlatSigningProvider signer;
+    AddKeys(signer, a);
+    AddKeys(signer, c);
+    AddTree(signer, t);
+    const auto real{SignAndVerify(t, signer)};
+    BOOST_CHECK_EQUAL(real.at(0).size(), mldsa::MLDSA87_SIG_SIZE); // pq c
+
+    FlatSigningProvider all;
+    AddKeys(all, a);
+    AddKeys(all, b);
+    AddKeys(all, c);
+    AddTree(all, t);
+    const uint64_t real_size{GetSerializeSize(real)};
+    BOOST_CHECK_GE(GetSerializeSize(DummyWitness(t, all, DUMMY_SIGNATURE_CREATOR)), real_size);
+    BOOST_CHECK_GE(GetSerializeSize(DummyWitness(t, all, DUMMY_MAXIMUM_SIGNATURE_CREATOR)), real_size);
+    // A wallet that only knows a and c estimates exactly what it will sign.
+    CheckDummySizes(t, signer, real);
 }
 
 BOOST_AUTO_TEST_CASE(t3_primary_and_recovery)

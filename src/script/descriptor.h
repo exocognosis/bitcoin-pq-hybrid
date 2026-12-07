@@ -7,6 +7,7 @@
 
 #include <outputtype.h>
 #include <pubkey.h>
+#include <script/keyorigin.h>
 #include <script/signingprovider.h>
 #include <uint256.h>
 
@@ -21,8 +22,6 @@
 #include <vector>
 
 class CScript;
-class SigningProvider;
-struct FlatSigningProvider;
 
 using ExtPubKeyMap = std::unordered_map<uint32_t, CExtPubKey>;
 
@@ -229,6 +228,12 @@ struct Descriptor {
 
     /** Append the ML-DSA keys of this descriptor (mr() only; includes subdescriptors). */
     virtual void GetMLDSAKeys(std::vector<MLDSAKeyInfo>& out) const {}
+
+    /** Whether any extended key in this descriptor (including subdescriptors, script-tree leaves and musig()
+     *  participants) is placed inside the reserved 9360' ML-DSA branch: its written path (origin steps, then the
+     *  derivation steps) starts with 9360'. Without an origin, only a master key (depth 0) and the 9360' node itself
+     *  (depth 1, child 9360') can be placed. Judged on the parsed key expressions, not on the descriptor string. */
+    virtual bool HasMLDSABranchXpub() const = 0;
 };
 
 /** Parse a `descriptor` string. Included private keys are put in `out`.

@@ -95,7 +95,7 @@ recommended to first open a pull request against the GUI repository. When there
 is agreement to proceed with the changes, a pull request with the build system
 and interfaces changes can be submitted to the node repository.
 
-The project coding conventions in the [developer notes](doc/developer-notes.md)
+The project coding conventions in the [developer notes](../developer-notes.md)
 must be followed.
 
 ### Committing Patches
@@ -106,7 +106,7 @@ fixes or code moves with actual code changes.
 
 Make sure each individual commit is hygienic: that it builds successfully on its
 own without warnings, errors, regressions, or test failures.
-See the [developer notes](doc/developer-notes.md#commit-structure-for-tests)
+See the [developer notes](../developer-notes.md#commit-structure-for-tests)
 for guidance on where test coverage belongs in a commit stack.
 
 Commit messages should be verbose by default consisting of a short subject line
@@ -299,7 +299,7 @@ In general, all pull requests must:
     the project (for example refactoring for modularisation);
   - Be well peer-reviewed;
   - Have unit tests, functional tests, and fuzz tests, where appropriate;
-  - Follow code style guidelines ([C++](doc/developer-notes.md), [functional tests](test/functional/README.md));
+  - Follow code style guidelines ([C++](../developer-notes.md), [functional tests](../../test/functional/README.md));
   - Not break the existing test suite;
   - Where bugs are fixed, where possible, there should be unit tests
     demonstrating the bug and also proving the fix. This helps prevent regression.
@@ -393,7 +393,7 @@ about:
     (because people don't assume *others* won't actually like the proposal). Don't take
     that personally, though! Instead, take another critical look at what you are suggesting
     and see if it: changes too much, is too broad, doesn't adhere to the
-    [developer notes](doc/developer-notes.md), is dangerous or insecure, is messily written, etc.
+    [developer notes](../developer-notes.md), is dangerous or insecure, is messily written, etc.
     Identify and address any of the issues you find. Then ask e.g. on IRC if someone could give
     their opinion on the concept itself.
   - It may be because your code is too complex for all but a few people, and those people

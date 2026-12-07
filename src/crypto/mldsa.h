@@ -5,16 +5,14 @@
 #ifndef BITCOIN_CRYPTO_MLDSA_H
 #define BITCOIN_CRYPTO_MLDSA_H
 
-#include <uint256.h>
-
 #include <cstddef>
-#include <array>
-#include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
 
-/** FIPS 204 ML-DSA verification (vendored mldsa-native, portable C). */
+class uint256;
+
+/** FIPS 204 ML-DSA (vendored mldsa-native; portable C or native backend, see WITH_MLDSA_NATIVE_BACKEND). */
 namespace mldsa {
 
 static constexpr size_t MLDSA44_PUBKEY_SIZE{1312};

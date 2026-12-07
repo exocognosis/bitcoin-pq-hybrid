@@ -167,6 +167,7 @@ FUZZ_TARGET(hybrid_script_eval)
     const CScript script{ConsumeHybridScript(provider)};
     std::vector<std::vector<unsigned char>> witness_items;
     const size_t n_items{provider.ConsumeIntegralInRange<size_t>(0, 12)};
+    witness_items.reserve(n_items);
     for (size_t i = 0; i < n_items; ++i) witness_items.push_back(ConsumeLargeItem(provider));
 
     // Supply of large (> MAX_SCRIPT_ELEMENT_SIZE) values: witness items plus pushes in the script text.

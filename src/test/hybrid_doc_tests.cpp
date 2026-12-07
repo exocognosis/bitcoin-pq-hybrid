@@ -4,10 +4,13 @@
 
 #include <key_mldsa.h>
 #include <psbt.h>
+#include <script/descriptor.h>
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <test/util/setup_common.h>
+#include <util/fs.h>
 #include <util/strencodings.h>
+#include <util/string.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -15,13 +18,27 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <regex>
 #include <string>
 #include <utility>
 #include <vector>
 
 // HYBRID_DOC_DIR (doc/) and HYBRID_SRC_DIR (src/) are defined by src/test/CMakeLists.txt.
 
-BOOST_FIXTURE_TEST_SUITE(hybrid_doc_constants, BasicTestingSetup)
+namespace {
+// Cross-built test binaries (e.g. Windows) run on a machine without the source
+// tree; these doc/source consistency checks run on every native build instead.
+struct SourceTreeAvailable {
+    boost::test_tools::assertion_result operator()(boost::unit_test::test_unit_id) const
+    {
+        boost::test_tools::assertion_result res{fs::is_directory(fs::u8path(HYBRID_DOC_DIR))};
+        res.message() << "source tree not found at " << HYBRID_DOC_DIR;
+        return res;
+    }
+};
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(hybrid_doc_tests, BasicTestingSetup, *boost::unit_test::precondition(SourceTreeAvailable{}))
 
 static std::string ReadFile(const std::string& path)
 {
@@ -50,7 +67,7 @@ static const char* GUIDE{"p2mr-hybrid-mldsa.md"};
 
 BOOST_AUTO_TEST_CASE(derivation_draft)
 {
-    const std::string purpose{std::to_string(MLDSA_BIP32_PURPOSE)};
+    const std::string purpose{util::ToString(MLDSA_BIP32_PURPOSE)};
     RequireAll(DERIVATION, Doc(DERIVATION), {
         "`" + purpose + "` (PROVISIONAL", "m/" + purpose + "'/", purpose + "'",
         "tagged hash tag | `MLDSA/seed`", "| `param_byte` ML-DSA-44 | `" + Hex2(MLDSA_PARAM_BYTE_44) + "`",
@@ -78,7 +95,7 @@ BOOST_AUTO_TEST_CASE(psbt_draft)
 
 BOOST_AUTO_TEST_CASE(descriptor_draft)
 {
-    const std::string purpose{std::to_string(MLDSA_BIP32_PURPOSE)};
+    const std::string purpose{util::ToString(MLDSA_BIP32_PURPOSE)};
     RequireAll(DESCRIPTORS, Doc(DESCRIPTORS), {
         Tick(purpose + "h") + " branch", "[fp/" + purpose + "h/", Tick(Hex2(LEAF_VERSION_HYBRID)),
         "OP_CHECKSIG_MLDSA` `" + Hex2(OP_CHECKSIG_MLDSA) + "`", "OP_CHECKSIGADD_MLDSA` `" + Hex2(OP_CHECKSIGADD_MLDSA) + "`",
@@ -111,8 +128,21 @@ BOOST_AUTO_TEST_CASE(guide)
     RequireAll(GUIDE, doc, {
         "`" + Hex2(PSBT_P2MR_PARAM_MLDSA44) + "`", "`" + Hex2(PSBT_P2MR_PARAM_MLDSA87) + "`", "blank=true",
         "createwallet wallet_name=t1_44 blank=true", "createwallet wallet_name=deposit blank=true", "two different keys",
-        "signmessagebip322", "verifymessagebip322", "smp", "INVALID",
+        "signmessagebip322", "verifymessagebip322", "smp", "INVALID", "Address not found in wallet",
     });
+}
+
+// Literal regtest descriptors in the guide must carry valid checksums.
+BOOST_AUTO_TEST_CASE(guide_vector_checksums)
+{
+    const std::string doc{Doc(GUIDE)};
+    const std::regex re{"(mr\\(hybrid\\(\\[[0-9a-f]{8}/[^ \"'`]*tprv[^ \"'`]*\\)\\))#([a-z0-9]{8})"};
+    size_t found{0};
+    for (std::sregex_iterator it{doc.begin(), doc.end(), re}, end; it != end; ++it) {
+        ++found;
+        BOOST_CHECK_EQUAL(GetDescriptorChecksum((*it)[1].str()), (*it)[2].str());
+    }
+    BOOST_CHECK_EQUAL(found, 3U); // t1_44, one-seed and deposit examples
 }
 
 // Every error string the docs quote must be in the docs AND in the source it comes from.
@@ -135,6 +165,8 @@ BOOST_AUTO_TEST_CASE(quoted_errors)
         {"script/descriptor.cpp", "delayed() cannot be nested"},
         {"script/descriptor.cpp", "unsafe csv delay"},
         {"wallet/wallet.cpp", "this wallet exposes the ML-DSA root key; use a blank wallet"},
+        {"wallet/wallet.cpp", "descriptor uses the reserved 9360' ML-DSA branch"},
+        {"rpc/rawtransaction.cpp", "P2MR inputs cannot be signed before the MLDSA_HYBRID deployment is active"},
         {"wallet/scriptpubkeyman.cpp", "use backupwallet"},
         {"common/messages.cpp", "P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active"},
         {"common/messages.cpp", "P2MR inputs require SIGHASH_DEFAULT"},
@@ -148,7 +180,7 @@ BOOST_AUTO_TEST_CASE(quoted_errors)
     // ...and in its source file (a changed source message must be changed in the docs).
     std::map<std::string, std::string> cache;
     for (const auto& [file, str] : errors) {
-        if (!cache.count(file)) cache[file] = Src(file);
+        if (!cache.contains(file)) cache[file] = Src(file);
         BOOST_CHECK_MESSAGE(cache[file].find(str) != std::string::npos, file << " no longer contains: " << str);
     }
 }

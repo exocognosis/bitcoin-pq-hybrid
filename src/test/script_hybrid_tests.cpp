@@ -464,7 +464,7 @@ BOOST_AUTO_TEST_CASE(mldsa_opcodes_are_op_success_outside_hybrid)
         CHECK_ERR(VerifySpend(p2tr, HYBRID_FLAGS | SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS), SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
 
         // Legacy script: an executed 0xbf/0xc0 is a bad opcode, as before.
-        ScriptError err;
+        ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
         BOOST_CHECK(!VerifyScript(CScript(), CScript() << OP_1 << OP_1 << OP_1 << op, nullptr, BASE_FLAGS, BaseSignatureChecker{}, &err));
         CHECK_ERR(err, SCRIPT_ERR_BAD_OPCODE);
     }
@@ -756,7 +756,7 @@ BOOST_AUTO_TEST_CASE(mldsa_sigcache_domain)
     const CTransaction tx{s.tx};
     PrecomputedTransactionData txdata;
     txdata.Init(tx, std::vector<CTxOut>{s.prevout});
-    ScriptError err;
+    ScriptError err{SCRIPT_ERR_UNKNOWN_ERROR};
     const CachingTransactionSignatureChecker storing{&tx, 0, s.prevout.nValue, /*storeIn=*/true, cache, txdata};
     BOOST_CHECK(VerifyScript(tx.vin[0].scriptSig, s.prevout.scriptPubKey, &tx.vin[0].scriptWitness, HYBRID_FLAGS, storing, &err));
     BOOST_CHECK(cache.Get(entry_mldsa, /*erase=*/false));

@@ -25,13 +25,15 @@ implementation follow this guide.
 
 - **Activation gate (R12).** Until MLDSA_HYBRID is active, P2MR outputs are anyone-can-spend. The
   wallet refuses to import hybrid descriptors, select P2MR coins or sign before activation
-  (`P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active`). Mainnet never
+  (`P2MR hybrid descriptors require the MLDSA_HYBRID deployment to be active`), and the node RPCs
+  `descriptorprocesspsbt` and `signrawtransactionwithkey` refuse P2MR inputs
+  (`P2MR inputs cannot be signed before the MLDSA_HYBRID deployment is active`). Mainnet never
   activates in this fork; use regtest or a test network.
 - **No new address type.** Create addresses with `importdescriptors` (non-active, ranged EC key plus
   fixed ML-DSA key), then `deriveaddresses` or `listdescriptors`.
 - In the examples the EC account `tprv` (at `86h/1h/0h`, master A) and the ML-DSA master `tprv` (master B, root of `9360h/...`) are two different keys.
-- Examples use regtest values from `test/functional/wallet_p2mr_hybrid.py`. `tprv...` and `tpub...`
-  stand for keys you generate; `fp` is the 8-hex-digit master fingerprint.
+- The wallet examples below use literal regtest values (see "Test-only regtest vectors"). Elsewhere `tprv...`
+  and `tpub...` stand for keys you generate and `fp` is the 8-hex-digit master fingerprint.
 
 ## Custody modes (ranked)
 
@@ -55,18 +57,24 @@ Worked example, dedicated seed: the EC account `tprv` comes from master A at `86
 key comes from master B at `9360h/1h/0h` (ML-DSA-44 would use `9360h/0h/0h`). `fp` is master A's
 fingerprint; the ML-DSA key's origin carries master B's fingerprint.
 
+Test-only regtest vectors (two throwaway masters published here, with BIP32 seed = SHA256(`p2mr-hybrid-doc-master-A (test only)`) and SHA256(`...-B`); **never reuse them anywhere else**). Run on a fresh `bitcoind -regtest` (MLDSA_HYBRID is active from height 1 on regtest); the
+descriptor checksums validate with `getdescriptorinfo`:
+
 ```
 bitcoin-cli -named createwallet wallet_name=t1_44 blank=true   # truly blank wallet: Rule B
 bitcoin-cli -rpcwallet=t1_44 importdescriptors '[{"desc":
-  "mr(hybrid([fpA/86h/1h/0h]tprvA.../0/0,mldsa87(tprvB.../9360h/1h/0h)))#checksum",
+  "mr(hybrid([1e319cd8/86h/1h/0h]tprv8fhHdCPL49QKSMbkJXFUSwN9KH6wbgRpa37Cimaw75ZenTv5MqBWXrXsagUpQiCjaGYwQqUhrJtTsHEXTmrYPiPDpV7ijPKSZonpBUVSatn/0/0,mldsa87(tprv8ZgxMBicQKsPdYSTkmj6wmyM9bJqSrwK3qZVU5irRBiBZ79BdmKoX1rsQEpwqWPLjPkiVV9kCztEWRaHtLAyvZJduQ7jejF3E3sv7Z3U7G3/9360h/1h/0h)))#mxeu09un",
   "timestamp":"now"}]'
-bitcoin-cli -rpcwallet=t1_44 listdescriptors             # public form: mldsa87([fpB/9360h/1h/0h]hex)
-bitcoin-cli deriveaddresses "<public descriptor>"
+# -> [{"success": true}]
+PUB=$(bitcoin-cli -rpcwallet=t1_44 listdescriptors | jq -r '.descriptors[0].desc')   # public form: mldsa87([d7a2c9a2/9360h/1h/0h]<2592-byte hex>)
+bitcoin-cli deriveaddresses "$PUB"
+# -> ["bcrt1z8sxj0csczulf8f3zqs3sdxj6twqes2p2x04ne47ugxvqfx26c8jsx3s5ya"]
 ```
 
 One-seed form (mode 3, not recommended): both keys under the same master, e.g.
-`mr(hybrid([fp/86h/1h/0h]tprv.../0/0,mldsa44(tprv.../9360h/0h/0h)))`; here the `tprv` of the ML-DSA key
-is the master itself, so the R13 condition applies to that master.
+`mr(hybrid([1e319cd8/86h/1h/0h]tprv8fhHdCPL49QKSMbkJXFUSwN9KH6wbgRpa37Cimaw75ZenTv5MqBWXrXsagUpQiCjaGYwQqUhrJtTsHEXTmrYPiPDpV7ijPKSZonpBUVSatn/0/0,mldsa44(tprv8ZgxMBicQKsPdp9oGEh14x3h3VzSpw2jg45c5ABAXDrmAkAyhRWyNrDesoGYyyknQuBWX8yYr7sJrYJrUjrqzMuC4rYFabXTUdet5yQda3A/9360h/0h/0h)))#8wm9vhe8`
+(address `bcrt1zqyy7srtyyw8plkxw3zqrk4a745z2enuekprs43s0d3uptkqnhlxs39nqdr`); here the `tprv` of the ML-DSA key is the master itself, so the R13
+condition applies to that master.
 
 Rules: a single leaf is never a depth-0 tree: `mr()` adds the `OP_RETURN` sibling itself. Recovery
 delays are safe values only: 1..65535 blocks or 512-second units (bit 31 and ignored bits are
@@ -82,9 +90,11 @@ One ML-DSA key per account, a fresh EC key per address:
 
 ```
 bitcoin-cli -named createwallet wallet_name=deposit blank=true
-bitcoin-cli -rpcwallet=deposit importdescriptors '[{"desc":"mr(hybrid([fpA/86h/1h/0h]tprvA.../0/*,mldsa44(tprvB.../9360h/0h/0h)))#checksum",
+bitcoin-cli -rpcwallet=deposit importdescriptors '[{"desc":"mr(hybrid([1e319cd8/86h/1h/0h]tprv8fhHdCPL49QKSMbkJXFUSwN9KH6wbgRpa37Cimaw75ZenTv5MqBWXrXsagUpQiCjaGYwQqUhrJtTsHEXTmrYPiPDpV7ijPKSZonpBUVSatn/0/*,mldsa44(tprv8ZgxMBicQKsPdYSTkmj6wmyM9bJqSrwK3qZVU5irRBiBZ79BdmKoX1rsQEpwqWPLjPkiVV9kCztEWRaHtLAyvZJduQ7jejF3E3sv7Z3U7G3/9360h/0h/0h)))#65yl50mh",
   "timestamp":"now","range":[0,4]}]'
-deriveaddresses "<public descriptor>" "[0,4]"
+PUB=$(bitcoin-cli -rpcwallet=deposit listdescriptors | jq -r '.descriptors[0].desc')
+bitcoin-cli deriveaddresses "$PUB" "[0,4]"
+# -> ["bcrt1zmsddjed0wher2pj2gmlym09nfzumvssywd2u2ks9agylwhuaxgpqdfdhhy", "bcrt1zupkxh2d9n3ch8hnn04avd2f7gmjz6pj0vpqujcytnjmkzm5ku6fq22h3jh", "bcrt1zmel2ndhs9tryzharnwerkzgt3hfd2yh2zm3lzs4qysv3qgpe9ptq342f0f", "bcrt1zv4vz66r0kf3tqeut3n975rejg0cd0uyt75cemtxgvk0lmulfsshqj0jpda", "bcrt1z5ysxf6zc4fmfdxrm8ec5a7pvulj95le553yvru6lwk9xn5w5qhcqjhf7h5"]
 ```
 
 Each address has a distinct leaf, so addresses stay unique. Privacy trade-off: spends of the same
@@ -148,8 +158,10 @@ bitcoin-cli -rpcwallet=t1_44 signmessagebip322 "<address>" "message"
 bitcoin-cli verifymessagebip322 "<address>" "<signature>" "message"
 ```
 
-Verification needs no wallet. Known limitations: signatures are currently emitted WITHOUT the
-BIP-322 v2.1 `smp`/`ful`/`pof` prefix, which other software may not accept. A proof with only one of the two
+Verification needs no wallet. Hybrid proofs are emitted in the BIP-322 v2.1 simple format with the `smp`
+prefix (the witness alone suffices, since scriptSig is empty); `verifymessagebip322` accepts `smp`/`ful`
+prefixed proofs and legacy unprefixed ones (`pof` proofs of funds are INCONCLUSIVE offline). Signing for an
+address the wallet does not own fails with "Address not found in wallet". Known limitations: a proof with only one of the two
 signatures (Schnorr or ML-DSA) is INVALID. `signmessagebip322` signs with nSequence 0, so it never
 satisfies a delayed leaf: a wallet holding only recovery keys cannot produce BIP-322 proofs. Legacy `signmessage` is unchanged and rejects P2MR addresses.
 
@@ -194,8 +206,16 @@ Ruling (coordinator, commit 347866317) — final values:
 
 ## ML-DSA verification library (Task 2)
 
-- Vendored `mldsa-native` v2.1.0 at `src/mldsa` (portable C, no asm/AVX2/NEON backends); ML-DSA-44 and ML-DSA-87
-  are built as two multi-level objects (`mldsa44_*`, `mldsa87_*`), configured by `src/crypto/mldsa_config.h`.
+- Vendored `mldsa-native` v2.1.0 at `src/mldsa`; ML-DSA-44 and ML-DSA-87 are built as two multi-level objects
+  (`mldsa44_*`, `mldsa87_*`), configured by `src/crypto/mldsa_config.h`, with Bitcoin Core's hardening and sanitizer
+  flags (`core_interface` compile options, `sanitize_interface`; not `warn_interface`).
+- CMake option `WITH_MLDSA_NATIVE_BACKEND` selects mldsa-native's assembly backends: AArch64 NEON (arith + Keccak) and
+  x86-64 AVX2 (arith + Keccak-x4, dispatched at run time by CPUID/XGETBV; no `-mavx2`). It is **opt-in, default OFF on
+  every platform** (portable C). ML-DSA verification is consensus-critical: enabling the native backend risks
+  consensus divergence until there is (a) a differential fuzz target comparing native and portable accept/reject
+  results (native built under a separate namespace prefix) and (b) CI on x86-64 with and without AVX2 and on Linux
+  AArch64. Use `-DWITH_MLDSA_NATIVE_BACKEND=ON` for benchmarking only. Forcing it ON is also not recommended on
+  non-Apple AArch64 (the asm has no BTI landing pads), Windows or with MemorySanitizer.
 - Wrapper: `src/crypto/mldsa.{h,cpp}`; context string `BTC/P2MR/MLDSA/v1`, message = 32-byte sighash.
 - KATs: `src/test/data/mldsa_kat.json`, 15 vectors per set from NIST ACVP-Server `ML-DSA-sigVer-FIPS204`
   (external interface, pure, with context; 3 valid + 12 invalid each).
@@ -207,6 +227,25 @@ Ruling (coordinator, commit 347866317) — final values:
 | 29,986.91 | 33,347.88 | `MLDSA44Verify` |
 | 79,387.77 | 12,596.40 | `MLDSA87Verify` |
 | 20,053.69 | 49,866.13 | `SchnorrVerify` |
+
+### Opt-in native backend vs portable C (issue #8)
+
+`bench_bitcoin -filter='MLDSA(44|87)Verify|HybridWorstBlockMLDSA(44|87)' -min-time=2000`, Apple silicon (arm64),
+RelWithDebInfo, single thread. "Before" is the previous build (portable C, vendored C without Bitcoin Core's hardening
+flags); "portable" is the default build (`WITH_MLDSA_NATIVE_BACKEND=OFF`) with hardening; "native" is the opt-in
+`-DWITH_MLDSA_NATIVE_BACKEND=ON` arm64 build (NEON + SHA3 Keccak assembly) with hardening. Not for production use
+until the differential fuzzing and CI described above exist.
+
+| benchmark | before | portable (hardened) | native (hardened) | speedup vs portable |
+| :--- | ---: | ---: | ---: | ---: |
+| `MLDSA44Verify` (us) | 29.6 | 30.1 | 11.8 | 2.5x |
+| `MLDSA87Verify` (us) | 78.2 | 78.7 | 32.3 | 2.4x |
+| `HybridWorstBlockMLDSA44` (ms/block) | 32.9 | 33.3 | 13.9 | 2.4x |
+| `HybridWorstBlockMLDSA87` (ms/block) | 43.9 | 44.4 | 18.7 | 2.4x |
+
+The hardening flags cost about 1-2%. The consensus budget analysis below keeps the portable C numbers, since nodes
+use the portable path by default. x86-64 AVX2 numbers have
+not been measured on real x86-64 hardware.
 
 ## Worst-case block validation and budget tuning (Task 9)
 

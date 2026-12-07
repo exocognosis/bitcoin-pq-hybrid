@@ -63,7 +63,7 @@ std::string Encode(const std::vector<std::vector<unsigned char>>& stack)
 
 std::vector<std::vector<unsigned char>> DecodeStack(const std::string& b64)
 {
-    auto raw{DecodeBase64(b64)};
+    auto raw{DecodeBase64(b64.starts_with("smp") ? b64.substr(3) : b64)};
     BOOST_REQUIRE(raw);
     std::vector<std::vector<unsigned char>> stack;
     SpanReader{*raw} >> stack;
@@ -101,6 +101,14 @@ BOOST_AUTO_TEST_CASE(p2wpkh_published_vectors)
     const CScript spk{SpkOf(P2WPKH_ADDR)};
     BOOST_CHECK(BIP322Verify(spk, "", SIG_EMPTY) == BIP322Result::VALID);
     BOOST_CHECK(BIP322Verify(spk, "Hello World", SIG_HELLO) == BIP322Result::VALID);
+    // BIP-322 v2.1 published vectors carry the "smp" prefix; the legacy unprefixed form above also verifies.
+    BOOST_CHECK(BIP322Verify(spk, "", "smp" + SIG_EMPTY) == BIP322Result::VALID);
+    BOOST_CHECK(BIP322Verify(spk, "Hello World", "smp" + SIG_HELLO) == BIP322Result::VALID);
+    BOOST_CHECK(BIP322Verify(spk, "Hello World", "smp" + SIG_EMPTY) == BIP322Result::INVALID);
+    // A "ful" prefix on a simple payload (and vice versa) is a mismatch; "pof" needs a UTXO set.
+    BOOST_CHECK(BIP322Verify(spk, "Hello World", "ful" + SIG_HELLO) == BIP322Result::INVALID);
+    BOOST_CHECK(BIP322Verify(spk, "Hello World", "pof" + SIG_HELLO) == BIP322Result::INCONCLUSIVE);
+    BOOST_CHECK(BIP322Verify(spk, "Hello World", "smp") == BIP322Result::INVALID);
     // Wrong message / swapped signatures / garbage.
     BOOST_CHECK(BIP322Verify(spk, "Hello World", SIG_EMPTY) == BIP322Result::INVALID);
     BOOST_CHECK(BIP322Verify(spk, "", SIG_HELLO) == BIP322Result::INVALID);
@@ -117,7 +125,7 @@ BOOST_AUTO_TEST_CASE(p2wpkh_published_vectors)
         std::string sig;
         BOOST_REQUIRE(BIP322Sign(provider, spk, msg, sig));
         BOOST_CHECK(BIP322Verify(spk, msg, sig) == BIP322Result::VALID);
-        BOOST_CHECK_EQUAL(sig, msg.empty() ? SIG_EMPTY : SIG_HELLO);
+        BOOST_CHECK_EQUAL(sig, "smp" + (msg.empty() ? SIG_EMPTY : SIG_HELLO));
     }
 }
 
@@ -129,11 +137,13 @@ BOOST_AUTO_TEST_CASE(p2wpkh_full_format)
     w.stack = DecodeStack(SIG_HELLO);
     const auto to_spend{BIP322ToSpend(BIP322MessageHash("Hello World"), spk)};
     auto to_sign{BIP322ToSign(to_spend, w)};
-    BOOST_CHECK_EQUAL(BIP322EncodeSignature(to_sign), SIG_HELLO);
+    BOOST_CHECK_EQUAL(BIP322EncodeSignature(to_sign), "smp" + SIG_HELLO);
     DataStream ss;
     ss << TX_WITH_WITNESS(to_sign);
     const std::string full{EncodeBase64(ss)};
     BOOST_CHECK(BIP322Verify(spk, "Hello World", full) == BIP322Result::VALID);
+    BOOST_CHECK(BIP322Verify(spk, "Hello World", "ful" + full) == BIP322Result::VALID);
+    BOOST_CHECK(BIP322Verify(spk, "Hello World", "smp" + full) == BIP322Result::INVALID);
     BOOST_CHECK(BIP322Verify(spk, "Hello", full) == BIP322Result::INVALID);
     // Extra input (proof of funds) or a timelock cannot be decided here.
     auto pof{to_sign};
@@ -171,6 +181,9 @@ BOOST_AUTO_TEST_CASE(p2mr_t1_roundtrip_and_malleation)
     BOOST_CHECK(BIP322Verify(spk, "Hello World", sig) == BIP322Result::VALID);
     BOOST_CHECK(BIP322Verify(spk, "", sig) == BIP322Result::INVALID);
     BOOST_CHECK(BIP322Verify(spk, "Hello World ", sig) == BIP322Result::INVALID);
+    // Hybrid proofs are simple (empty scriptSig): "smp" prefix, and the legacy unprefixed form still verifies.
+    BOOST_REQUIRE(sig.starts_with("smp"));
+    BOOST_CHECK(BIP322Verify(spk, "Hello World", sig.substr(3)) == BIP322Result::VALID);
 
     // Review focus: a witness with only one of the two signatures is never valid.
     const auto stack{DecodeStack(sig)};

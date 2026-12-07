@@ -12,6 +12,7 @@ WARNING: This code is slow and trivially vulnerable to side channel attacks. Do 
 anything but tests.
 """
 
+import configparser
 import hashlib
 import json
 import os
@@ -446,7 +447,19 @@ def verify(pk, msg, sig, ctx):
     return verify_internal(p, bytes(pk), _m_prime(bytes(msg), bytes(ctx)), bytes(sig))
 
 
-KAT_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "src", "test", "data", "mldsa_kat.json")
+def _kat_path():
+    """Locate src/test/data/mldsa_kat.json. Build trees symlink this file on Unix (so the source tree is three levels
+    up from its real path) but copy it on Windows, where the source tree is only known from test/config.ini."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    rel = os.path.join("src", "test", "data", "mldsa_kat.json")
+    config = configparser.ConfigParser()
+    config.read(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "config.ini"), encoding="utf8")
+    if config.has_option("environment", "SRCDIR"):
+        return os.path.join(config["environment"]["SRCDIR"], rel)
+    return os.path.join(here, "..", "..", "..", rel)
+
+
+KAT_PATH = _kat_path()
 CONTEXT = b"BTC/P2MR/MLDSA/v1"
 
 

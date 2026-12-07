@@ -5,10 +5,10 @@
 #ifndef BITCOIN_SCRIPT_HYBRID_TEMPLATE_H
 #define BITCOIN_SCRIPT_HYBRID_TEMPLATE_H
 
-#include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/script.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>

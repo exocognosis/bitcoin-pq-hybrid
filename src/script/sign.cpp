@@ -7,11 +7,12 @@
 
 #include <addresstype.h>
 #include <coins.h>
+#include <consensus/amount.h>
 #include <crypto/mldsa.h>
 #include <crypto/sha256.h>
-#include <consensus/amount.h>
 #include <hash.h>
 #include <key.h>
+#include <key_mldsa.h>
 #include <musig.h>
 #include <policy/policy.h>
 #include <prevector.h>
@@ -32,9 +33,11 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <span>
 #include <string>
 
@@ -719,9 +722,33 @@ static bool SignHybridLeaf(const SigningProvider& provider, const BaseSignatureC
             ++n_ec;
         }
     }
+    // Size estimation: a real signer may end up using any k of the PQ keys, and ML-DSA-44 and ML-DSA-87 signatures
+    // differ in size, so dummy creators reserve the k largest signatures instead of the first k slots.
+    // DUMMY_SIGNATURE_CREATOR chooses among keys the provider knows (all keys if fewer than k are known);
+    // DUMMY_MAXIMUM_SIGNATURE_CREATOR chooses among all keys. Real signing is unaffected.
+    std::vector<bool> use_pq(n, true);
+    const bool is_dummy{&creator == &DUMMY_SIGNATURE_CREATOR};
+    const bool is_maximum{&creator == &DUMMY_MAXIMUM_SIGNATURE_CREATOR};
+    if (is_dummy || is_maximum) {
+        std::vector<size_t> cand;
+        if (is_dummy) {
+            for (size_t i = 0; i < n; ++i) {
+                std::shared_ptr<const CMLDSAKey> key;
+                KeyOriginInfo info;
+                if (provider.GetMLDSAKey(MLDSAPubKeyHash(tmpl.pq_keys[i]), key) || provider.GetMLDSAKeyOrigin(tmpl.pq_keys[i], info)) cand.push_back(i);
+            }
+        }
+        if (cand.size() < k) {
+            cand.clear();
+            for (size_t i = 0; i < n; ++i) cand.push_back(i);
+        }
+        std::stable_sort(cand.begin(), cand.end(), [&](size_t a, size_t b) { return tmpl.pq_keys[a].size() > tmpl.pq_keys[b].size(); });
+        std::fill(use_pq.begin(), use_pq.end(), false);
+        for (size_t j = 0; j < k && j < cand.size(); ++j) use_pq[cand[j]] = true;
+    }
     for (size_t i = 0; i < n; ++i) {
         valtype sig;
-        if (CreateHybridMLDSASig(creator, sigdata, provider, sig, tmpl.pq_keys[i], leaf_hash) && n_pq < k) {
+        if (CreateHybridMLDSASig(creator, sigdata, provider, sig, tmpl.pq_keys[i], leaf_hash) && use_pq[i] && n_pq < k) {
             pq[i] = std::move(sig);
             ++n_pq;
         }

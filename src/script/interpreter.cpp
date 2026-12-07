@@ -5,6 +5,7 @@
 
 #include <script/interpreter.h>
 
+#include <crypto/mldsa.h>
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
@@ -406,6 +407,8 @@ static bool OpcodeTouchesLargeElement(opcodetype opcode, const std::vector<valty
 
     // Copy or read the top element.
     case OP_IF: case OP_NOTIF: case OP_VERIFY: case OP_DUP: case OP_IFDUP: case OP_TUCK:
+    // OP_CHECKLOCKTIMEVERIFY/OP_CHECKSEQUENCEVERIFY are fenced here even when their verify flags are off (they
+    // then act as NOPs, but a large top element is still rejected so behaviour does not depend on flags).
     case OP_CHECKLOCKTIMEVERIFY: case OP_CHECKSEQUENCEVERIFY:
     case OP_1ADD: case OP_1SUB: case OP_NEGATE: case OP_ABS: case OP_NOT: case OP_0NOTEQUAL:
     case OP_RIPEMD160: case OP_SHA1: case OP_SHA256: case OP_HASH160: case OP_HASH256:
